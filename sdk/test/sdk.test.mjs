@@ -12,9 +12,19 @@ const wallet = Address.parseRaw('0:' + '33'.repeat(32));
 const config = { supplyTokens: 1_000_000_000, creatorFeeBps: 100 };
 const hash = (cell) => BigInt('0x' + cell.hash().toString('hex')).toString();
 
+function launchQuoteStack(minimum) {
+  return new TupleReader(
+    [minimum, 200_000_000n, 0n, 100_000_000n, minimum - 300_000_000n].map((value) => ({
+      type: 'int',
+      value,
+    })),
+  );
+}
+
 test('prepareLaunch uses the factory quote without changing the launch request', async () => {
   const uri = 'https://example.com/quoted-token.json';
-  const expected = sdk.createLaunch(curve, config, uri, 7n, 42n);
+  const launch = { ...config, devBuyAmount: 0n };
+  const expected = sdk.createLaunch(curve, launch, uri, 7n, 42n);
   const minimum = 490_000_000n;
   let calls = 0;
   const client = new sdk.LaunchpadV2((address) => ({
@@ -23,20 +33,17 @@ test('prepareLaunch uses the factory quote without changing the launch request',
       assert.equal(address.toRawString(), curve.toRawString());
       assert.equal(method, 'get_create_launch_quote');
       assert.equal(args[1].cell.hash().toString('hex'), expected.body.hash().toString('hex'));
-      return {
-        stack: new TupleReader(
-          [minimum, 200_000_000n, 0n, 100_000_000n, 190_000_000n].map((value) => ({
-            type: 'int',
-            value,
-          })),
-        ),
-      };
+      return { stack: launchQuoteStack(minimum) };
     },
   }));
-  const prepared = await client.prepareLaunch(curve, owner, config, uri, 7n, 42n);
+  const pending = client.prepareLaunch(curve, owner, launch, uri, 7n, 42n);
+  launch.devBuyAmount = 10n * sdk.NANO;
+  const prepared = await pending;
   assert.equal(calls, 1);
   assert.equal(prepared.quote.minimumCreateValue, minimum);
   assert.equal(prepared.transaction.value, minimum);
+  assert.ok(prepared.transaction.to.equals(expected.to));
+  assert.equal(prepared.transaction.bounce, expected.bounce);
   assert.equal(
     prepared.transaction.body.hash().toString('hex'),
     expected.body.hash().toString('hex'),
@@ -44,6 +51,40 @@ test('prepareLaunch uses the factory quote without changing the launch request',
   assert.equal(expected.value, sdk.NANO);
   assert.equal(sdk.createLaunch(curve, config, uri, 7n, 42n, minimum).value, minimum);
   assert.throws(() => sdk.createLaunch(curve, config, uri, 7n, 42n, -1n));
+});
+
+test('prepareLaunch delegates buy-limit feasibility to the factory', async () => {
+  const quotedLimits = [];
+  const quoteError = new Error('get_create_launch_quote failed with exit code 49');
+  const client = new sdk.LaunchpadV2(() => ({
+    get: async (method, args) => {
+      assert.equal(method, 'get_create_launch_quote');
+      const { minBuyBps, maxBuyBps } = CreateLaunch.fromSlice(args[1].cell.beginParse()).options
+        .ref;
+      quotedLimits.push([minBuyBps, maxBuyBps]);
+      if (minBuyBps === 100n && maxBuyBps === 100n) throw quoteError;
+      return { stack: launchQuoteStack(490_000_000n) };
+    },
+  }));
+  const prepare = (limits) =>
+    client.prepareLaunch(
+      curve,
+      owner,
+      { ...config, creatorFeeBps: 0, ...limits },
+      'token.json',
+      7n,
+    );
+
+  await prepare({ minBuyBps: 800, maxBuyBps: 0 });
+  await prepare({ minBuyBps: 1000, maxBuyBps: 1000, graduationTon: 1000, reserveRatio: 3 });
+  await assert.rejects(prepare({ minBuyBps: 100, maxBuyBps: 100 }), (e) => e === quoteError);
+  await assert.rejects(prepare({ minBuyBps: 101, maxBuyBps: 100 }), /Minimum buy exceeds maximum/);
+  await assert.rejects(prepare({ minBuyBps: 10000 }), /Minimum buy must be below total supply/);
+  assert.deepEqual(quotedLimits, [
+    [800n, 0n],
+    [1000n, 1000n],
+    [100n, 100n],
+  ]);
 });
 
 test('launch settlement getter decodes pending state and absent progress', async () => {
@@ -221,8 +262,7 @@ test('reject invalid presets, shares, limits and integer amounts', () => {
     { creatorFeeBps: 99 },
     { graduationTon: 42 },
     { reserveRatio: 4 },
-    { minBuyBps: 100, maxBuyBps: 100 },
-    { minBuyBps: 10000 },
+    { maxBuyBps: 10001 },
     { minBuyBps: 0.5 },
     { devBuyAmount: -1n },
     { devBuyAmount: 1 },

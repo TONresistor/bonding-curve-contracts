@@ -58,14 +58,7 @@ export class LaunchpadV2 {
     });
     return {
       quote,
-      transaction: createLaunch(
-        master,
-        config,
-        metadataUri,
-        salt,
-        queryId,
-        quote.minimumCreateValue,
-      ),
+      transaction: { ...request, value: coins(quote.minimumCreateValue, 'creation value') },
     };
   }
   getCurveData(curve: Address) {
