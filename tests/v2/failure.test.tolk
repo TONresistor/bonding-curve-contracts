@@ -191,6 +191,18 @@ get fun `test v2: failed mint cancels launch and refunds dev funds once`() {
     ).toHaveFailedTx<BuyJettons>({ to: curve.address, exitCode: 72 });
     curve.sendLaunchMintFailed(minter, 1, { value: ton("0.05") });
     expect(master.getMasterData().totalLaunches).toEqual(0);
+    val relaunch = master.sendReinitializeCurve(
+        owner.address,
+        10,
+        owner.address,
+        42,
+        beginCell().endCell(),
+        o,
+        { value: ton("1"), bounce: true },
+    );
+    expect(relaunch).toHaveFailedTx<ReinitializeCurve>({ to: master.address, exitCode: 72 });
+    expect(relaunch.findTransaction<InitializeCurve>({ to: curve.address }) == null).toEqual(true);
+    expect(master.getMasterData().feesBalance).toEqual(0);
 }
 
 get fun `test v2: reproduce zero-token dev receipt spoof`() {

@@ -105,6 +105,11 @@ struct (0xa0a0b067) MigrationJettonRefund {
     closingDeposit: bool = true
 }
 
+struct (0xa0a0b068) ProbeMigrationJettonRefund {
+    queryId: uint64
+    depositGeneration: uint64
+}
+
 struct (0xe8db4696) MigrationPayoutPayload {
     exitCode: int32
     payload: cell?

@@ -271,6 +271,22 @@ fun JettonWalletV2.sendInspectLaunchMint(
     return net.send(from, genericMsg);
 }
 
+fun JettonWalletV2.sendProbeMigrationJettonRefund(
+    self,
+    from: address,
+    queryId: uint64,
+    depositGeneration: uint64,
+    config: SendParams = {},
+): SendResultList {
+    val genericMsg = createMessage({
+        bounce: config.bounce,
+        value: config.value,
+        dest: self.address,
+        body: ProbeMigrationJettonRefund { queryId, depositGeneration },
+    });
+    return net.send(from, genericMsg);
+}
+
 fun JettonWalletV2.sendTopUpTons(self, from: address, config: SendParams = {}): SendResultList {
     val genericMsg = createMessage({
         bounce: config.bounce,

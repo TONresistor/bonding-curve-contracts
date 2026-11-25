@@ -338,6 +338,9 @@ fun onInternalMessage(in: InMessage) {
                 msg.options,
             );
             val curveAddr = curveAuto.calculateAddress();
+            val (_, key) = curveAddr.getWorkchainAndHash();
+            val launch = storage.launches.get(key);
+            assert (launch.isFound && launch.loadValue() == 0) throw Errors.InvalidOp;
             val minterAuto = calcDeployedJettonMinter(curveAddr, msg.metadata);
             val minterAddr = minterAuto.calculateAddress();
 

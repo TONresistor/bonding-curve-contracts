@@ -367,6 +367,7 @@ fun lateJoinRefundScenario(
     probeOnly: bool = false,
     reordered: bool = false,
     jettonsFirst: bool = false,
+    loseJettonReceipt: bool = false,
 ) {
     val e = setupEnv(9960 + retryLeg);
     val pool = e.curve.getPoolAddress();
@@ -496,10 +497,26 @@ fun lateJoinRefundScenario(
         expect(e.curve.getCurveData().realTonReserve).toEqual(reserve);
         expect(e.curve.getMigrationData()!.nativeRetry).toEqual(first.nativeRetry);
         expect(e.curve.getMigrationData()!.jettonRetry).toEqual(first.jettonRetry);
-        rejected = net.send(
-            pool,
-            OutMessage { messageCell: jettonsFirst ? nativeReturn! : jettonReturn! },
-        );
+        val second = OutMessage { messageCell: jettonsFirst ? nativeReturn! : jettonReturn! };
+        if (loseJettonReceipt) {
+            val wallet = e.minter.getWalletAddress(e.curve.address);
+            val refundCursor = testing.createTraceIterationCursor(pool, second);
+            refundCursor.executeTill<InternalTransferStep>({ to: wallet });
+            refundCursor.close();
+            expect(v2Tokens(e.minter, e.curve.address)).toEqual(
+                walletBefore + migration.jettonAmount,
+            );
+            expect(e.curve.getMigrationData()!.jettonRetry).toEqual(false);
+            expect(e.curve.getCurveData().curveJettonBalance).toEqual(before.curveJettonBalance);
+            retryMigration("act-buyer", e.curve.address);
+            expect(e.curve.getMigrationData()!.jettonRetry).toEqual(true);
+            e.curve.sendConfirmMigration(e.buyer, 208, { value: ton("0.1") });
+            expect(e.curve.getCurveData().curveJettonBalance).toEqual(
+                before.curveJettonBalance + migration.jettonAmount,
+            );
+        } else {
+            rejected = net.send(pool, second);
+        }
         if (jettonsFirst) {
             nativeCallback = callbackTo(rejected, pool, e.curve.address);
             expect(rejected).toHaveTx<PoolCallback>({ from: pool, to: e
@@ -846,6 +863,10 @@ get fun `test recovery: late JoinLiquidity refund after native-only retry restor
 
 get fun `test recovery: late JoinLiquidity refund after jetton-only retry restores both legs`() {
     lateJoinRefundScenario(2);
+}
+
+get fun `test recovery: missing jetton receipt is recovered once before migration retry`() {
+    lateJoinRefundScenario(0, false, true, false, true);
 }
 
 get fun `test recovery: normal migration retains all locked liquidity`() {

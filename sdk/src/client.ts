@@ -98,7 +98,12 @@ export class LaunchpadV2 {
   }
   async prepareBuy(curve: Address, tonInGross: bigint, slippageBps: number, queryId = 0n) {
     if ((await this.getLaunchStatus(curve)) !== 1n) throw new Error('Curve is not trading');
-    const quote = await this.quoteBuy(curve, tonInGross);
+    const [quote, options] = await Promise.all([
+      this.quoteBuy(curve, tonInGross),
+      this.curve(curve).getLaunchOptions(),
+    ]);
+    if (options.maxBuyBps !== 0n && quote > (options.supply * options.maxBuyBps) / 10000n)
+      throw new Error('Buy exceeds the curve purchase cap');
     const minOutput = minimumOutput(quote, slippageBps);
     return { quote, minOutput, transaction: buy(curve, tonInGross, minOutput, queryId) };
   }

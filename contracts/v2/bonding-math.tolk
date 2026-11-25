@@ -2,6 +2,8 @@ import "bonding-storage"
 import "fee-storage"
 import "../v1/bonding-config"
 
+const MIN_PUBLIC_BUY: coins = ton("0.01")
+
 fun computeBuyOut(
     tonIn: coins,
     virtualTon: coins,
@@ -68,20 +70,14 @@ fun validateLaunchOptions(o: LaunchOptions) {
     assert (o.graduationThreshold >= ton("500") && o.graduationThreshold <= ton("10000")) throw 49;
     assert (o.soldSupplyBps > 0 && o.soldSupplyBps < BPS_DENOMINATOR) throw 49;
     assert (o.creatorFeeBps >= 0 && o.creatorFeeBps <= 1000 && o.creatorFeeBps % 10 == 0) throw 49;
-    assert (
-        o.minBuyBps >= 0 && o.maxBuyBps >= 0 && o.minBuyBps <= BPS_DENOMINATOR &&
-        o.maxBuyBps <= BPS_DENOMINATOR
-    ) throw 49;
-    assert (o.maxBuyBps == 0 || o.minBuyBps <= o.maxBuyBps) throw 49;
+    assert (o.minBuyBps == 0 && o.maxBuyBps >= 0 && o.maxBuyBps <= BPS_DENOMINATOR) throw 49;
     val virtual = initialVirtualReserve(o);
     val x = virtual + o.graduationThreshold;
     assert (virtual > 0 && x <= maxCoins) throw 49;
     val remainingAtGraduation = virtual * o.supply / x;
     val poolTokens = (o.graduationThreshold - MIGRATION_FEE) * remainingAtGraduation / x;
     assert (remainingAtGraduation > 0 && poolTokens > 0) throw 49;
-    val (minTokens, maxTokens) = buyTokenLimits(o);
-    assert (minTokens < o.supply) throw 49;
-    assert (o.maxBuyBps == 0 || minTokens <= maxTokens) throw 49;
+    val maxTokens = maxBuyTokens(o);
     assert (o.maxBuyBps == 0 || maxTokens > 0) throw 49;
     var publicReserve: coins = 0;
     var publicBalance = o.supply;
@@ -101,34 +97,25 @@ fun validateLaunchOptions(o: LaunchOptions) {
         ) throw 49;
     }
     if (publicReserve < o.graduationThreshold) {
-        val (minimumPublicOut, _) = computeBuyOut(
-            ton("0.01"),
-            virtual,
-            publicReserve,
-            publicBalance,
-            o.creatorFeeBps,
-        );
-        val target = max(minTokens, minimumPublicOut);
-        assert (target > 0 && target < publicBalance) throw 49;
-        val input = minimumGrossForBuyTokens(
-            target,
-            virtual + publicReserve,
-            publicBalance,
-            o.creatorFeeBps,
-        );
-        assert (input <= maxCoins) throw 49;
         val (tokens, fees) = computeBuyOut(
-            input,
+            MIN_PUBLIC_BUY,
             virtual,
             publicReserve,
             publicBalance,
             o.creatorFeeBps,
         );
-        assert (o.maxBuyBps == 0 || tokens <= maxTokens) throw 49;
+        assert (tokens > 0 && tokens < publicBalance) throw 49;
+        if (o.maxBuyBps != 0) {
+            // Full token inventory and zero real TON maximize output, including after sells.
+            val (mostTokens, _) = publicReserve == 0
+                ? (tokens, fees)
+                : computeBuyOut(MIN_PUBLIC_BUY, virtual, 0, o.supply, o.creatorFeeBps);
+            assert (mostTokens <= maxTokens) throw 49;
+        }
         assert (
             hasMigrationLiquidity(
                 virtual,
-                publicReserve + input - fees,
+                publicReserve + MIN_PUBLIC_BUY - fees,
                 publicBalance - tokens,
                 o.graduationThreshold,
             )
@@ -152,36 +139,8 @@ fun hasMigrationLiquidity(virtual: coins, real: coins, balance: coins, threshold
     return (destinationReserve - MIGRATION_FEE) * destinationBalance / destinationX > 0;
 }
 
-fun minimumGrossForBuyTokens(target: coins, x: coins, balance: coins, creatorFeeBps: int): coins {
-    val requiredNet = x * balance / (balance - target + 1) + 1 - x;
-    val feeAdjustedRate = BPS_DENOMINATOR - PROTOCOL_FEE_BPS - creatorFeeBps;
-    var gross = max(
-        ton("0.01"),
-        (requiredNet * BPS_DENOMINATOR + feeAdjustedRate - 1) / feeAdjustedRate,
-    );
-    // Independent fee floors can add fewer than two net nanos. The accepted
-    // creator fee bound leaves a net rate >=89%; four adjustments cover both fee floors.
-    val upperGross = gross;
-    var offset = 0;
-    repeat (4) {
-        offset += 1;
-        val candidate = upperGross - offset;
-        if (candidate >= ton("0.01")) {
-            val candidateNet = candidate - candidate * PROTOCOL_FEE_BPS / BPS_DENOMINATOR -
-                candidate * creatorFeeBps / BPS_DENOMINATOR;
-            if (candidateNet >= requiredNet) {
-                gross = candidate;
-            }
-        }
-    }
-    return gross;
-}
-
-fun buyTokenLimits(o: LaunchOptions): (coins, coins) {
-    return (
-        (o.supply * o.minBuyBps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR,
-        o.supply * o.maxBuyBps / BPS_DENOMINATOR,
-    );
+fun maxBuyTokens(o: LaunchOptions): coins {
+    return o.supply * o.maxBuyBps / BPS_DENOMINATOR;
 }
 
 fun initialVirtualReserve(o: LaunchOptions): coins {
@@ -205,12 +164,11 @@ fun previewLaunch(o: LaunchOptions): LaunchPreview {
     val remaining = virtual * o.supply / x;
     val poolTon = o.graduationThreshold - MIGRATION_FEE;
     val poolTokens = poolTon * remaining / x;
-    val (minBuyTokens, maxBuyTokens) = buyTokenLimits(o);
     return {
         minimumCreateValue: minimumCreateValue(o),
         migrationPrefund: initialMigrationReserve(o),
-        minBuyTokens,
-        maxBuyTokens,
+        minBuyTokens: 0,
+        maxBuyTokens: maxBuyTokens(o),
         virtualTonReserve: virtual,
         graduationThreshold: o.graduationThreshold,
         soldTokens: o.supply - remaining,

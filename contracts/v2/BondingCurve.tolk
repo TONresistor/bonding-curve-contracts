@@ -71,6 +71,7 @@ type BounceableOutboundOps =
     | CreditCurveFees
     | ResponseWalletAddress
     | ProvideMigrationPoolState
+    | ProbeMigrationJettonRefund
     | MintLaunchTokens
     | ConfirmLaunch
     | FinalizeLaunch
@@ -236,7 +237,9 @@ fun onInternalMessage(in: InMessage) {
             val config = storage.config.load();
             assert (storage.state == CURVE_STATE_TRADING) throw Errors.InvalidOp;
 
-            assert (in.valueCoins >= CURVE_TRANSFER_VALUE + ton("0.01")) throw Errors.NotEnoughGas;
+            assert (
+                in.valueCoins >= CURVE_TRANSFER_VALUE + MIN_PUBLIC_BUY
+            ) throw Errors.NotEnoughGas;
 
             val tonIn = in.valueCoins - CURVE_TRANSFER_VALUE;
             val options = config.options.load();
@@ -249,10 +252,8 @@ fun onInternalMessage(in: InMessage) {
             );
 
             assert (jettonsOut > 0) throw Errors.BalanceError;
-            val (minBuyTokens, maxBuyTokens) = buyTokenLimits(options);
-            assert (jettonsOut >= minBuyTokens) throw Errors.InvalidMessage;
             assert (
-                options.maxBuyBps == 0 || jettonsOut <= maxBuyTokens
+                options.maxBuyBps == 0 || jettonsOut <= maxBuyTokens(options)
             ) throw Errors.InvalidMessage;
             assert (jettonsOut >= msg.minJettonsOut) throw Errors.InvalidMessage;
 
@@ -780,6 +781,20 @@ fun onInternalMessage(in: InMessage) {
                 storage.state == CURVE_STATE_MIGRATION_RETRY
             ) throw Errors.InvalidOp;
             assert (in.valueCoins >= ton("0.1")) throw Errors.NotEnoughGas;
+            if (storage.migration != null) {
+                val migration = storage.migration!.load();
+                if (!migration.jettonRetry && !migration.pendingJettonRefund) {
+                    val wallet = calcAddressOfJettonWallet(
+                        contract.getAddress(),
+                        storage.jettonMinter!,
+                        jettonWalletV2CompiledCode(),
+                    );
+                    createMessage({ bounce: true, dest: wallet, value: ton("0.02"), body: ProbeMigrationJettonRefund {
+                            queryId: migration.jettonQueryId,
+                            depositGeneration: migration.depositGeneration,
+                        } }).send(SEND_MODE_PAY_FEES_SEPARATELY);
+                }
+            }
             if (
                 storage.migration != null &&
                 (storage.migration!.load().pendingNativeRefund ||
@@ -1369,6 +1384,7 @@ fun onBouncedMessage(in: InMessageBounced) {
             }
         }
         ProvidePositionState => {}
+        ProbeMigrationJettonRefund => {}
         ResponseWalletAddress => {}
         ProvideMigrationPoolState => {
             assert (

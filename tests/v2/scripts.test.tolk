@@ -25,7 +25,7 @@ get fun `test v2: creation script passes all optional settings and beneficiaries
         0,
         1000,
         8889,
-        10,
+        0,
         100,
         [recipient],
         [10000],
@@ -39,7 +39,6 @@ get fun `test v2: creation script passes all optional settings and beneficiaries
         minDevTokens: 0,
         graduationThreshold: ton("1000"),
         soldSupplyBps: 8889,
-        minBuyBps: 10,
         maxBuyBps: 100,
         beneficiaries: FeeBeneficiaries { shares }.toCell(),
     };
@@ -48,7 +47,7 @@ get fun `test v2: creation script passes all optional settings and beneficiaries
     expect(curve.getCurveData().virtualTonReserve).toEqual(
         o.graduationThreshold * (10000 - o.soldSupplyBps) / o.soldSupplyBps,
     );
-    expect(curve.getLaunchOptions().minBuyBps).toEqual(10);
+    expect(curve.getLaunchOptions().minBuyBps).toEqual(0);
     expect(curve.getLaunchOptions().maxBuyBps).toEqual(100);
     expect(FeeSplitterV2.fromAddress(curve.getFeeManagerAddress()).getBeneficiaries()).toEqual(
         shares,
@@ -60,6 +59,25 @@ get fun `test v2: script strings accept CLI slices and native Tolk cells`() {
     val fromCli = text.beginParse() as unknown as string;
     expect(scriptString(fromCli)).toEqual(text);
     expect(scriptString(text)).toEqual(text);
+}
+
+get fun `test v2: creation script rejects the retired minimum argument`() {
+    val owner = testing.treasury("reserved-minimum").address;
+    expectToEndWithExitCode(49);
+    createLaunch(
+        "reserved-minimum",
+        owner,
+        "token.json",
+        1,
+        1000000000,
+        0,
+        0,
+        0,
+        2000,
+        8333,
+        800,
+        1000,
+    );
 }
 
 get fun `test v2: creation script enables the exclusive buyback mode`() {

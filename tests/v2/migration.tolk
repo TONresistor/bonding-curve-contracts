@@ -554,16 +554,13 @@ fun v2MigrationScenario(
     );
 }
 
-fun simulatePercentageLimits(supply: coins, threshold: coins, ratio: uint8) {
+fun simulatePercentageLimits(supply: coins, threshold: coins, ratio: uint8, capBps: uint16) {
     val owner = testing.treasury("limited-migration-owner").address;
     val buyer = testing.treasury("limited-migration-buyer").address;
     val master = BondingCurveMasterV2.fromStorage({ admin: owner, nextAdmin: null, treasury: owner, totalLaunches: 0, feesBalance: 0 });
     master.deploy(owner, { value: ton("2") });
     val beforeFees = master.getMasterData().feesBalance;
     val sold = (ratio * 10000 + (ratio + 1) / 2) / (ratio + 1);
-    val virtual = threshold * (10000 - sold) / sold;
-    val remaining = virtual * supply / (virtual + threshold);
-    val minimum = (remaining - supply / 10) * 10000 / supply;
     val options = LaunchOptions {
         supply,
         creatorFeeBps: 100,
@@ -571,40 +568,50 @@ fun simulatePercentageLimits(supply: coins, threshold: coins, ratio: uint8) {
         minDevTokens: 0,
         graduationThreshold: threshold,
         soldSupplyBps: (ratio * 10000 + (ratio + 1) / 2) / (ratio + 1),
-        minBuyBps: minimum,
-        maxBuyBps: minimum + 1,
+        maxBuyBps: capBps,
     };
-    master.sendCreateLaunch(
+    val request = CreateLaunch {
+        queryId: 1,
+        salt: 9500 + ratio,
+        metadata: beginCell().endCell(),
+        options: options.toCell(),
+    };
+    val launchQuote = master.getCreateLaunchQuote(owner, request);
+    val launch = master.sendCreateLaunch(
         owner,
-        1,
-        beginCell().endCell(),
-        9500 + ratio,
+        request.queryId,
+        request.metadata,
+        request.salt,
         options,
-        { value: ton("101") },
+        { value: launchQuote.minimumCreateValue, bounce: true },
     );
-    val curve = BondingCurveV2.fromAddress(master.getLaunchAddress(owner, 9500 + ratio, options));
+    val creation = launch.findTransaction<CreateLaunch>({ to: master.address, success: true })!;
+    val curve = BondingCurveV2.fromAddress(master.getLaunchAddress(owner, request.salt, options));
     val minter = JettonMinterV2.fromAddress(curve.getCurveData().jettonMinter!);
-    val minTokens = supply * minimum / 10000;
-    val maxTokens = supply * (minimum + 1) / 10000;
+    val maxTokens = supply * capBps / 10000;
     var bought: coins = 0;
     var count = 0;
+    var peakBuyGas = 0;
     while (curve.getState() == CURVE_STATE_TRADING) {
         assert (count < 100) throw 1000;
         val data = curve.getCurveData();
-        val denominator = data.curveJettonBalance - minTokens;
-        val net = ((data.virtualTonReserve + data.realTonReserve) * minTokens + denominator - 1) /
+        val target = count % 2 == 0 ? maxTokens / 2 : maxTokens * 3 / 4;
+        val denominator = data.curveJettonBalance - target;
+        val net = ((data.virtualTonReserve + data.realTonReserve) * target + denominator - 1) /
             denominator;
         val gross = (net * 10000 + 9799) / 9800;
         val quote = curve.getQuoteBuy(gross);
-        expect(quote >= minTokens && quote <= maxTokens).toEqual(true);
-        expect(
-            curve.sendBuyJettons(
+        expect(quote >= target && quote <= maxTokens).toEqual(true);
+        val tx = curve
+            .sendBuyJettons(
                 buyer,
                 10 + count,
                 quote,
                 { value: gross + ton("0.05"), bounce: true },
-            ),
-        ).toHaveSuccessfulTx<BuyJettons>({ to: curve.address });
+            )
+            .findTransaction<BuyJettons>({ to: curve.address, success: true });
+        expect(tx != null).toEqual(true);
+        peakBuyGas = max(peakBuyGas, tx!.getUsedGas());
         bought += quote;
         expect(v2Tokens(minter, buyer)).toEqual(bought);
         count += 1;
@@ -618,11 +625,12 @@ fun simulatePercentageLimits(supply: coins, threshold: coins, ratio: uint8) {
         net.runGetMethod<SimulationPositionData>(position, "get_position_data").lockedLiquidity,
     ).toEqual(liquidity.liquidity);
     println(
-        "V2_LIMITS_PASS ratio={} min_bps={} max_bps={} buys={}",
+        "V2_LIMITS_PASS ratio={} max_bps={} buys={} create_gas={} peak_buy_gas={}",
         ratio,
-        minimum,
-        minimum + 1,
+        capBps,
         count,
+        creation.getUsedGas(),
+        peakBuyGas,
     );
 }
 
@@ -693,9 +701,9 @@ fun runV2Matrix(rounds: int = 10, first: int = 0, last: int = 548) {
         t += 1;
     }
     if (last == 548) {
-        simulatePercentageLimits(supplies.get(0), ton("1000"), 3);
-        simulatePercentageLimits(supplies.get(1), ton("2000"), 5);
-        simulatePercentageLimits(supplies.get(2), ton("3000"), 8);
+        simulatePercentageLimits(supplies.get(0), ton("1000"), 3, 1500);
+        simulatePercentageLimits(supplies.get(1), ton("2000"), 5, 1000);
+        simulatePercentageLimits(supplies.get(2), ton("3000"), 8, 500);
         simulateFinalization(0);
         simulateFinalization(1);
     }

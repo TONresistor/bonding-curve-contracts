@@ -27,6 +27,10 @@ fun createLaunch(
     beneficiaryBps: array<uint16> = [],
     buybackBurn: bool = false,
 ) {
+    if (minBuyBps != 0) {
+        println("minBuyBps is reserved and must be zero for new launches");
+        throw 49;
+    }
     val wallet = scripts.wallet(scriptString(walletName));
     assert (beneficiaryWallets.size() == beneficiaryBps.size()) throw 49;
     var beneficiaries: Cell<FeeBeneficiaries>? = null;

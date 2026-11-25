@@ -432,8 +432,12 @@ get fun `test launch settlement: immediate migration refunds once and locks ever
     loadV2Libraries();
     testing.setNow(V2_TIME);
     val (master, creator, _) = settlementMaster();
-    val request = settlementRequest(ton("3000"));
-    val options = request.options.load();
+    var request = settlementRequest(ton("3000"));
+    var options = request.options.load();
+    // This cap is too low for public trading at the initial price; the dev buy graduates directly.
+    options.soldSupplyBps = 9900;
+    options.maxBuyBps = 1;
+    request.options = options.toCell();
     val curve = BondingCurveV2.fromAddress(master.getLaunchAddress(creator, request.salt, options));
     val cursor = settlementCursor(
         master,

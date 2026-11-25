@@ -29,6 +29,7 @@ type AllowedMessageToWallet =
     | InternalLaunchMint
     | ProbeLaunchSettlement
     | InspectLaunchMint
+    | ProbeMigrationJettonRefund
     | TopUpTons
 
 type BounceOpToHandle =
@@ -68,7 +69,7 @@ fun onBouncedMessage(in: InMessageBounced) {
     storage.jettonBalance += restoreAmount;
     if (tracked && storage.isCurveWallet()) {
         val pending = storage.refund();
-        if (pending.queryId == id && pending.amount == restoreAmount) {
+        if (!pending.received && pending.queryId == id && pending.amount == restoreAmount) {
             storage.setRefund({ pool: null, queryId: 0, amount: 0 });
         }
     }
@@ -97,6 +98,24 @@ fun onInternalMessage(in: InMessage) {
     val msg = lazy AllowedMessageToWallet.fromSlice(in.body);
 
     match (msg) {
+        ProbeMigrationJettonRefund => {
+            val storage = lazy WalletStorageV2.load();
+            assert (in.senderAddress == storage.ownerAddress) throw ERROR_NOT_OWNER;
+            val refund = storage.refund();
+            if (
+                refund.received && msg.queryId == refund.queryId &&
+                msg.depositGeneration == refund.depositGeneration
+            ) {
+                createMessage({ bounce: false, dest: storage.ownerAddress, value: 0, body: MigrationJettonRefund {
+                        queryId: refund.queryId,
+                        depositGeneration: refund.depositGeneration,
+                        amount: refund.amount,
+                        closingDeposit: refund.closingDeposit,
+                    } }).send(
+                    SEND_MODE_CARRY_ALL_REMAINING_MESSAGE_VALUE | SEND_MODE_BOUNCE_ON_ACTION_FAIL,
+                );
+            }
+        }
         InspectLaunchMint => {
             var storage = WalletStorageV2.load();
             assert (
@@ -389,7 +408,7 @@ fun receiveTokens(
             )
         ) throw ERROR_NOT_VALID_WALLET;
     }
-    val pending = storage.isCurveWallet()
+    var pending = storage.isCurveWallet()
         ? storage.refund()
         : CurveWalletRefund {
             pool: null,
@@ -397,15 +416,14 @@ fun receiveTokens(
             amount: 0,
         };
     // DeDust may return a rejected leg without funding a sell notification.
-    val fromPendingPool = pending.pool != null && msg.transferInitiator != null &&
+    val fromPendingPool = !pending.received && pending.pool != null &&
+        msg.transferInitiator != null &&
         msg.transferInitiator == pending.pool;
     val (contextual, late, generation) = storage.isCurveWallet() && fromPendingPool
         ? migrationPayoutContext(msg.forwardPayload)
         : (false, false, null as uint64?);
     val sameGeneration = generation != null && generation == pending.depositGeneration;
-    val poolRefund = pending.pool != null && msg.transferInitiator != null &&
-        msg.transferInitiator == pending.pool &&
-        msg.jettonAmount == pending.amount &&
+    val poolRefund = fromPendingPool && msg.jettonAmount == pending.amount &&
         (contextual
             ? sameGeneration && (late || msg.queryId == pending.queryId)
             : msg.queryId == pending.queryId);
@@ -419,7 +437,9 @@ fun receiveTokens(
     }
     storage.jettonBalance += msg.jettonAmount;
     if (poolRefund) {
-        storage.setRefund({ pool: null, queryId: 0, amount: 0 });
+        pending.received = true;
+        pending.closingDeposit = late;
+        storage.setRefund(pending);
     }
     storage.save();
     val initiator = protect ? storage.ownerAddress : msg.transferInitiator;

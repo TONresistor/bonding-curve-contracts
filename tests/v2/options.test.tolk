@@ -40,18 +40,53 @@ fun optionsLaunch(
 }
 
 fun invalidOptions(master: BondingCurveMasterV2, owner: address, o: LaunchOptions, salt: uint64) {
+    val req = CreateLaunch {
+        queryId: 1,
+        salt,
+        metadata: beginCell().endCell(),
+        options: o.toCell(),
+    };
+    expect(
+        net.runGetMethodExt<LaunchPreview>(master.address, "get_launch_preview", [req.options]),
+    ).toHaveExitCode(49);
+    expect(
+        net.runGetMethodExt<CreationQuote>(
+            master.address,
+            "get_create_launch_quote",
+            [owner, req.toCell()],
+        ),
+    ).toHaveExitCode(49);
     val before = master.getMasterData();
     val trace = master.sendCreateLaunch(
         owner,
         1,
-        beginCell().endCell(),
+        req.metadata,
         salt,
         o,
         { value: o.devBuyAmount + ton("1"), bounce: true },
     );
     expect(trace).toHaveFailedTx<CreateLaunch>({ to: master.address, exitCode: 49 });
+    expect(trace.findTransaction({ from: master.address, deploy: true }) == null).toEqual(true);
     expect(master.getMasterData().totalLaunches).toEqual(before.totalLaunches);
     expect(master.getMasterData().feesBalance).toEqual(before.feesBalance);
+}
+
+get fun `test v2: retired creator minimum is rejected by preview quote and creation`() {
+    val (master, owner) = optionsMaster();
+    var o = LaunchOptions {
+        supply: 1000000000000000000,
+        creatorFeeBps: 0,
+        devBuyAmount: 0,
+        minDevTokens: 0,
+    };
+    val minima: array<uint16> = [800, 1000, 6000];
+    var i = 0;
+    repeat (minima.size()) {
+        o.minBuyBps = minima.get(i);
+        o.maxBuyBps = i == 1 ? 1000 : 0;
+        invalidOptions(master, owner, o, 8101 + i);
+        i += 1;
+    }
 }
 
 get fun `test v2: all 135 curve fee and supply configurations match preview`() {
@@ -137,7 +172,7 @@ get fun `test v2: invalid curve limits and beneficiary configurations reject bef
     invalidOptions(master, owner, o, 8098);
     var equalLimits = o;
     equalLimits.supply = 10000;
-    expect(optionsLaunch(master, owner, equalLimits, 8100).getState()).toEqual(CURVE_STATE_TRADING);
+    invalidOptions(master, owner, equalLimits, 8100);
     o.minBuyBps = 10001;
     o.maxBuyBps = 0;
     invalidOptions(master, owner, o, 8097);
@@ -182,6 +217,133 @@ fun grossForTokens(curve: BondingCurveV2, tokens: coins): coins {
     return low;
 }
 
+fun sellInCapTest(wallet: JettonWallet, seller: address, curve: address, amount: coins) {
+    wallet.sendAskToTransfer(
+        seller,
+        8,
+        amount,
+        curve,
+        seller,
+        null,
+        ton("0.2"),
+        PayloadInline {
+            value: SellPayload {
+                queryId: 8,
+                minTonOut: 0,
+            }
+            .toCell()
+            .beginParse(),
+        },
+        { value: ton("0.4"), bounce: true },
+    );
+}
+
+fun checkPublicBuyCap(
+    master: BondingCurveMasterV2,
+    owner: address,
+    buyer: address,
+    o: LaunchOptions,
+    salt: uint64,
+) {
+    val curve = optionsLaunch(master, owner, o, salt);
+    val preview = curve.getLaunchPreview();
+    expect(preview.minBuyTokens).toEqual(0);
+    expect(preview.maxBuyTokens).toEqual(o.supply * o.maxBuyBps / 10000);
+    val minter = JettonMinterV2.fromAddress(curve.getCurveData().jettonMinter!);
+    val wallet = JettonWallet.fromAddress(minter.getWalletAddress(buyer));
+    expect(
+        JettonWallet.fromAddress(minter.getWalletAddress(owner)).getWalletData().jettonBalance >
+            o.supply / 100,
+    ).toEqual(true);
+    val first = o.maxBuyBps == 0 ? grossForTokens(curve, o.supply * 12 / 100) : ton("0.01");
+    val quote = curve.getQuoteBuy(first);
+    expect(
+        curve.sendBuyJettons(
+            buyer,
+            3,
+            quote,
+            { value: first + ton("0.05"), bounce: true },
+        ),
+    ).toHaveSuccessfulTx<BuyJettons>({ to: curve.address });
+    expect(wallet.getWalletData().jettonBalance).toEqual(quote);
+    if (o.maxBuyBps > 0) {
+        val tooMuch = grossForTokens(curve, preview.maxBuyTokens + 1);
+        expect(curve.getQuoteBuy(tooMuch) > preview.maxBuyTokens).toEqual(true);
+        expect(curve.getQuoteBuy(tooMuch - 1) <= preview.maxBuyTokens).toEqual(true);
+        val state = curve.getCurveData();
+        expect(
+            curve.sendBuyJettons(
+                buyer,
+                4,
+                0,
+                { value: tooMuch + ton("0.05"), bounce: true },
+            ),
+        ).toHaveFailedTx<BuyJettons>({ to: curve.address, exitCode: 49 });
+        expect(curve.getCurveData().realTonReserve).toEqual(state.realTonReserve);
+        expect(curve.getCurveData().curveJettonBalance).toEqual(
+            state.curveJettonBalance,
+        );
+        expect(wallet.getWalletData().jettonBalance).toEqual(quote);
+        val accepted = curve.getQuoteBuy(tooMuch - 1);
+        expect(
+            curve.sendBuyJettons(
+                buyer,
+                5,
+                accepted,
+                { value: tooMuch - 1 + ton("0.05"), bounce: true },
+            ),
+        ).toHaveSuccessfulTx<BuyJettons>({ to: curve.address });
+        expect(wallet.getWalletData().jettonBalance).toEqual(quote + accepted);
+        val later = grossForTokens(curve, preview.maxBuyTokens + 1) - 1;
+        expect(later > tooMuch - 1).toEqual(true);
+        val laterOut = curve.getQuoteBuy(later);
+        expect(laterOut <= preview.maxBuyTokens).toEqual(true);
+        expect(
+            curve.sendBuyJettons(
+                buyer,
+                6,
+                laterOut,
+                { value: later + ton("0.05"), bounce: true },
+            ),
+        ).toHaveSuccessfulTx<BuyJettons>({ to: curve.address });
+        expect(
+            wallet.getWalletData().jettonBalance > preview.maxBuyTokens,
+        ).toEqual(true);
+    } else {
+        expect(quote > o.supply / 10).toEqual(true);
+        val small = curve.getQuoteBuy(ton("0.01"));
+        expect(small > 0 && small < o.supply * 8 / 100).toEqual(true);
+        expect(
+            curve.sendBuyJettons(
+                buyer,
+                7,
+                small,
+                { value: ton("0.06"), bounce: true },
+            ),
+        ).toHaveSuccessfulTx<BuyJettons>({ to: curve.address });
+        expect(wallet.getWalletData().jettonBalance).toEqual(quote + small);
+    }
+    val beforeSell = wallet.getWalletData().jettonBalance;
+    val reserve = curve.getCurveData().realTonReserve;
+    sellInCapTest(wallet, buyer, curve.address, beforeSell / 2);
+    expect(wallet.getWalletData().jettonBalance).toEqual(beforeSell - beforeSell / 2);
+    expect(curve.getCurveData().realTonReserve < reserve).toEqual(true);
+}
+
+get fun `test v2: public buys with a ten percent cap or no cap`() {
+    val (master, owner) = optionsMaster();
+    val buyer = testing.treasury("cap-buyer").address;
+    var o = LaunchOptions {
+        supply: 1000000000000000000,
+        creatorFeeBps: 0,
+        devBuyAmount: ton("100"),
+        minDevTokens: 0,
+    };
+    checkPublicBuyCap(master, owner, buyer, o, 8500);
+    o.maxBuyBps = 1000;
+    checkPublicBuyCap(master, owner, buyer, o, 8501);
+}
+
 get fun `test v2: supply percentage limits check delivered tokens for all supply and fee presets`() {
     val (master, owner) = optionsMaster();
     val buyer = testing.treasury("percentage-buyer").address;
@@ -193,137 +355,15 @@ get fun `test v2: supply percentage limits check delivered tokens for all supply
         var b = 0;
         repeat (5) {
             var mode = 0;
-            repeat (4) {
+            repeat (2) {
                 val o = LaunchOptions {
                     supply: supplies.get(a),
                     creatorFeeBps: fees.get(b),
                     devBuyAmount: ton("100"),
                     minDevTokens: 0,
-                    minBuyBps: mode == 1 || mode == 3 ? 10 : 0,
-                    maxBuyBps: mode == 2 || mode == 3 ? 100 : 0,
+                    maxBuyBps: mode == 1 ? 100 : 0,
                 };
-                val curve = optionsLaunch(master, owner, o, salt);
-                val preview = curve.getLaunchPreview();
-                expect(preview.minBuyTokens).toEqual(o.supply * o.minBuyBps / 10000);
-                expect(preview.maxBuyTokens).toEqual(o.supply * o.maxBuyBps / 10000);
-                val minter = JettonMinterV2.fromAddress(curve.getCurveData().jettonMinter!);
-                val wallet = JettonWallet.fromAddress(minter.getWalletAddress(buyer));
-                expect(
-                    JettonWallet
-                        .fromAddress(minter.getWalletAddress(owner))
-                        .getWalletData()
-                        .jettonBalance >
-                        o.supply / 100,
-                ).toEqual(true);
-                val first = o.minBuyBps > 0
-                    ? grossForTokens(curve, preview.minBuyTokens)
-                    : ton("0.01");
-                if (o.minBuyBps > 0) {
-                    expect(curve.getQuoteBuy(first - 1) < preview.minBuyTokens).toEqual(true);
-                    val state = curve.getCurveData();
-                    val rejected = curve.sendBuyJettons(
-                        buyer,
-                        2,
-                        0,
-                        { value: first - 1 + ton("0.05"), bounce: true },
-                    );
-                    expect(
-                        rejected,
-                    ).toHaveFailedTx<BuyJettons>({ to: curve.address, exitCode: 49 });
-                    expect(curve.getCurveData().realTonReserve).toEqual(state.realTonReserve);
-                    expect(curve.getCurveData().curveJettonBalance).toEqual(
-                        state.curveJettonBalance,
-                    );
-                }
-                val quote = curve.getQuoteBuy(first);
-                expect(
-                    curve.sendBuyJettons(
-                        buyer,
-                        3,
-                        quote,
-                        { value: first + ton("0.05"), bounce: true },
-                    ),
-                ).toHaveSuccessfulTx<BuyJettons>({ to: curve.address });
-                expect(wallet.getWalletData().jettonBalance).toEqual(quote);
-                if (o.maxBuyBps > 0) {
-                    val tooMuch = grossForTokens(curve, preview.maxBuyTokens + 1);
-                    expect(curve.getQuoteBuy(tooMuch) > preview.maxBuyTokens).toEqual(true);
-                    expect(curve.getQuoteBuy(tooMuch - 1) <= preview.maxBuyTokens).toEqual(true);
-                    val state = curve.getCurveData();
-                    expect(
-                        curve.sendBuyJettons(
-                            buyer,
-                            4,
-                            0,
-                            { value: tooMuch + ton("0.05"), bounce: true },
-                        ),
-                    ).toHaveFailedTx<BuyJettons>({ to: curve.address, exitCode: 49 });
-                    expect(curve.getCurveData().realTonReserve).toEqual(state.realTonReserve);
-                    expect(curve.getCurveData().curveJettonBalance).toEqual(
-                        state.curveJettonBalance,
-                    );
-                    expect(wallet.getWalletData().jettonBalance).toEqual(quote);
-                    val accepted = curve.getQuoteBuy(tooMuch - 1);
-                    expect(
-                        curve.sendBuyJettons(
-                            buyer,
-                            5,
-                            accepted,
-                            { value: tooMuch - 1 + ton("0.05"), bounce: true },
-                        ),
-                    ).toHaveSuccessfulTx<BuyJettons>({ to: curve.address });
-                    expect(wallet.getWalletData().jettonBalance).toEqual(quote + accepted);
-                    val later = grossForTokens(curve, preview.maxBuyTokens + 1) - 1;
-                    expect(later > tooMuch - 1).toEqual(true);
-                    val laterOut = curve.getQuoteBuy(later);
-                    expect(laterOut <= preview.maxBuyTokens).toEqual(true);
-                    expect(
-                        curve.sendBuyJettons(
-                            buyer,
-                            6,
-                            laterOut,
-                            { value: later + ton("0.05"), bounce: true },
-                        ),
-                    ).toHaveSuccessfulTx<BuyJettons>({ to: curve.address });
-                    expect(
-                        wallet.getWalletData().jettonBalance > preview.maxBuyTokens,
-                    ).toEqual(true);
-                } else {
-                    val unlimited = grossForTokens(curve, o.supply * 200 / 10000);
-                    expect(
-                        curve.sendBuyJettons(
-                            buyer,
-                            7,
-                            0,
-                            { value: unlimited + ton("0.05"), bounce: true },
-                        ),
-                    ).toHaveSuccessfulTx<BuyJettons>({ to: curve.address });
-                    expect(wallet.getWalletData().jettonBalance > o.supply / 100).toEqual(true);
-                }
-                val beforeSell = wallet.getWalletData().jettonBalance;
-                val reserve = curve.getCurveData().realTonReserve;
-                net.send(
-                    buyer,
-                    createMessage({ bounce: true, dest: wallet.address, value: ton("0.4"), body: AskToTransfer {
-                            queryId: 8,
-                            jettonAmount: beforeSell / 2,
-                            transferRecipient: curve.address,
-                            sendExcessesTo: buyer,
-                            customPayload: null,
-                            forwardTonAmount: ton("0.2"),
-                            forwardPayload: beginCell()
-                                .storeUint(1, 1)
-                                .storeRef(
-                                    SellPayload {
-                                        queryId: 8,
-                                        minTonOut: 0,
-                                    }.toCell(),
-                                )
-                                .toSlice(),
-                        } }),
-                );
-                expect(wallet.getWalletData().jettonBalance).toEqual(beforeSell - beforeSell / 2);
-                expect(curve.getCurveData().realTonReserve < reserve).toEqual(true);
+                checkPublicBuyCap(master, owner, buyer, o, salt);
                 salt += 1;
                 mode += 1;
             }
@@ -360,9 +400,9 @@ get fun `test v2: economic and serialization bounds reject invalid configuration
     o.graduationThreshold = ton("2000");
     o.minBuyBps = 10000;
     invalidOptions(master, owner, o, 8904);
-    o.supply = 10001;
+    o.supply = 9999;
     o.soldSupplyBps = 5000;
-    o.minBuyBps = 1;
+    o.minBuyBps = 0;
     o.maxBuyBps = 1;
     invalidOptions(master, owner, o, 8905);
     o.supply = (1 << 120) - 1;
@@ -385,7 +425,6 @@ get fun `test v2: custom supply sold percentage threshold and fees match preview
             minDevTokens: 0,
             graduationThreshold: ton("1234.56789"),
             soldSupplyBps: soldShares.get(i),
-            minBuyBps: 1,
             maxBuyBps: i == 2 ? 1000 : 137,
         };
         val preview = master.getLaunchPreview(o);
@@ -398,43 +437,43 @@ get fun `test v2: custom supply sold percentage threshold and fees match preview
         expect(preview.soldTokens + preview.poolTokens + preview.remainingTokens).toEqual(o.supply);
         expect(preview.migrationPrefund).toEqual(0);
         expect(preview.minimumCreateValue).toEqual(ton("1"));
-        expect(preview.minBuyTokens).toEqual((o.supply + 9999) / 10000);
+        expect(preview.minBuyTokens).toEqual(0);
         expect(preview.maxBuyTokens).toEqual(o.supply * o.maxBuyBps / 10000);
         expect(preview.graduationPriceNanoPerBillion).toEqual(x * 1000000000000000000 / remaining);
         i += 1;
     }
 }
 
-get fun `test v2: maximum buy accepts the minimum public input after dev buy`() {
+get fun `test v2: optional cap protects the smallest buy after a resale`() {
     val (master, owner) = optionsMaster();
     var o = LaunchOptions {
-        supply: 30000,
+        supply: 30100,
         creatorFeeBps: 0,
-        devBuyAmount: 0,
+        devBuyAmount: ton("10"),
         minDevTokens: 0,
         graduationThreshold: ton("2000"),
         soldSupplyBps: 9999,
-        minBuyBps: 1,
-        maxBuyBps: 1,
+        maxBuyBps: 471,
     };
-    invalidOptions(master, owner, o, 8960);
-    o.devBuyAmount = ton("1");
+    // The smallest buy returns 1 unit just after this dev buy, but up to 1,420 at full inventory.
+    expect(maxBuyTokens(o)).toEqual(1417);
     invalidOptions(master, owner, o, 8961);
-    o.devBuyAmount = ton("10");
+    o.maxBuyBps = 472;
+    expect(maxBuyTokens(o)).toEqual(1420);
     val curve = optionsLaunch(master, owner, o, 8962);
-    expect(curve.getState()).toEqual(CURVE_STATE_TRADING);
+    val minter = JettonMinterV2.fromAddress(curve.getCurveData().jettonMinter!);
+    val sellerWallet = JettonWallet.fromAddress(minter.getWalletAddress(owner));
+    val buyer = testing.treasury("resale-buyer").address;
+    val buyerWallet = JettonWallet.fromAddress(minter.getWalletAddress(buyer));
     expect(curve.getQuoteBuy(ton("0.01"))).toEqual(1);
-    val input = grossForTokens(curve, 3);
-    expect(curve.getQuoteBuy(input)).toEqual(3);
-    val buyer = testing.treasury("post-dev-minimum-buyer").address;
-    expect(
-        curve.sendBuyJettons(
-            buyer,
-            1,
-            3,
-            { value: input + ton("0.05"), bounce: true },
-        ),
-    ).toHaveSuccessfulTx<BuyJettons>({ to: curve.address });
+    curve.sendBuyJettons(buyer, 1, 1, { value: ton("0.06"), bounce: true });
+    expect(buyerWallet.getWalletData().jettonBalance).toEqual(1);
+    val sellable = min(curve.getMaxSafeSell(), sellerWallet.getWalletData().jettonBalance);
+    sellInCapTest(sellerWallet, owner, curve.address, sellable);
+    val out = curve.getQuoteBuy(ton("0.01"));
+    expect(out > 1417 && out <= 1420).toEqual(true);
+    curve.sendBuyJettons(buyer, 2, out, { value: ton("0.06"), bounce: true });
+    expect(buyerWallet.getWalletData().jettonBalance).toEqual(1 + out);
 }
 
 get fun `test v2: tiny supply rounding cannot destroy future migration liquidity`() {
@@ -451,9 +490,8 @@ get fun `test v2: tiny supply rounding cannot destroy future migration liquidity
     expect(hasMigrationLiquidity(ton("2000"), ton("0.0099"), 5, ton("2000"))).toEqual(false);
     expect(hasMigrationLiquidity(ton("2000"), ton("2000"), 3, ton("2000"))).toEqual(true);
     o.supply = 100;
-    o.minBuyBps = 6000;
     val curve = optionsLaunch(master, owner, o, 8971);
-    val input = minimumGrossForBuyTokens(60, ton("2000"), 100, 0);
+    val input = grossForTokens(curve, 60);
     expect(curve.getQuoteBuy(input)).toEqual(60);
     val (out, fees) = computeBuyOut(input, ton("2000"), 0, 100, 0);
     expect(input - fees >= o.graduationThreshold).toEqual(true);

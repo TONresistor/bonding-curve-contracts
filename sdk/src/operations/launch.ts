@@ -13,6 +13,7 @@ export function createLaunch(
   creationValue?: bigint,
 ): Transaction {
   const options = launchOptions(config);
+  if (options.minBuyBps !== 0n) throw new Error('minBuyBps must be zero for new launches');
   return transaction(
     master,
     coins(creationValue ?? options.devBuyAmount + NANO, 'creation value'),

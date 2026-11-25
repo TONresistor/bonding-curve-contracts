@@ -64,7 +64,7 @@ struct LaunchOptions {
     minDevTokens: coins
     graduationThreshold: coins = ton("2000")
     soldSupplyBps: uint16 = 8333
-    minBuyBps: uint16 = 0
+    minBuyBps: uint16 = 0 // Reserved in the wire format; new launches require zero.
     maxBuyBps: uint16 = 0
     beneficiaries: Cell<FeeBeneficiaries>? = null
     buybackBurn: bool = false

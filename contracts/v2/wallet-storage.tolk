@@ -19,6 +19,8 @@ struct CurveWalletRefund {
     queryId: uint64
     amount: coins
     depositGeneration: uint64 = 0
+    received: bool = false
+    closingDeposit: bool = false
 }
 
 fun WalletStorageV2.refund(self): CurveWalletRefund {

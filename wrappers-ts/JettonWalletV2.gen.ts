@@ -443,6 +443,48 @@ export const MigrationJettonRefund = {
 }
 
 /**
+ > struct (0xa0a0b068) ProbeMigrationJettonRefund {
+ >     queryId: uint64
+ >     depositGeneration: uint64
+ > }
+ */
+export interface ProbeMigrationJettonRefund {
+    readonly $: 'ProbeMigrationJettonRefund'
+    queryId: uint64
+    depositGeneration: uint64
+}
+
+export const ProbeMigrationJettonRefund = {
+    PREFIX: 0xa0a0b068,
+
+    create(args: {
+        queryId: uint64
+        depositGeneration: uint64
+    }): ProbeMigrationJettonRefund {
+        return {
+            $: 'ProbeMigrationJettonRefund',
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): ProbeMigrationJettonRefund {
+        loadAndCheckPrefix32(s, 0xa0a0b068, 'ProbeMigrationJettonRefund');
+        return {
+            $: 'ProbeMigrationJettonRefund',
+            queryId: s.loadUintBig(64),
+            depositGeneration: s.loadUintBig(64),
+        }
+    },
+    store(self: ProbeMigrationJettonRefund, b: c.Builder): void {
+        b.storeUint(0xa0a0b068, 32);
+        b.storeUint(self.queryId, 64);
+        b.storeUint(self.depositGeneration, 64);
+    },
+    toCell(self: ProbeMigrationJettonRefund): c.Cell {
+        return makeCellFrom<ProbeMigrationJettonRefund>(self, ProbeMigrationJettonRefund.store);
+    }
+}
+
+/**
  > struct (0xa0a0b056) InternalCurveMint {
  >     queryId: uint64
  >     jettonAmount: coins
@@ -1506,7 +1548,7 @@ function calculateDeployedAddress(code: c.Cell, data: c.Cell, options: DeployedA
 }
 
 export class JettonWalletV2 implements c.Contract {
-    static CodeCell = c.Cell.fromBase64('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');
+    static CodeCell = c.Cell.fromBase64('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');
 
     static Errors = {
         'ERROR_BALANCE_ERROR': 47,
@@ -1635,6 +1677,13 @@ export class JettonWalletV2 implements c.Contract {
         curve: c.Address
     }) {
         return InspectLaunchMint.toCell(InspectLaunchMint.create(body));
+    }
+
+    static createCellOfProbeMigrationJettonRefund(body: {
+        queryId: uint64
+        depositGeneration: uint64
+    }) {
+        return ProbeMigrationJettonRefund.toCell(ProbeMigrationJettonRefund.create(body));
     }
 
     static createCellOfTopUpTons(body: {
@@ -1779,6 +1828,17 @@ export class JettonWalletV2 implements c.Contract {
         return provider.internal(via, {
             value: msgValue,
             body: InspectLaunchMint.toCell(InspectLaunchMint.create(body)),
+            ...extraOptions
+        });
+    }
+
+    async sendProbeMigrationJettonRefund(provider: ContractProvider, via: Sender, msgValue: coins, body: {
+        queryId: uint64
+        depositGeneration: uint64
+    }, extraOptions?: ExtraSendOptions) {
+        return provider.internal(via, {
+            value: msgValue,
+            body: ProbeMigrationJettonRefund.toCell(ProbeMigrationJettonRefund.create(body)),
             ...extraOptions
         });
     }

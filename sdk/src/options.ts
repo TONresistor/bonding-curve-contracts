@@ -11,7 +11,7 @@ export interface LaunchConfig {
   reserveRatio?: 3 | 5 | 8;
   devBuyAmount?: bigint;
   minDevTokens?: bigint;
-  minBuyBps?: number;
+  minBuyBps?: number; // Historical options can be re-encoded; new launches require zero.
   maxBuyBps?: number;
   beneficiaries?: readonly { address: Address; shareBps: number }[];
   buybackBurn?: boolean;
