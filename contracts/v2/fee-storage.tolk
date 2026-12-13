@@ -22,6 +22,7 @@ struct CollectorStorage {
     initialized: bool
     nextId: uint64
     nativeAccrued: coins = 0
+    nativeReserveFloor: coins = 0
 }
 
 struct SplitterConfig {

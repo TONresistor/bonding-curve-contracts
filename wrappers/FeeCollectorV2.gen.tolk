@@ -7,6 +7,7 @@ import "@acton/build"
 import "@acton/emulation/network"
 import "@acton/testing/assert"
 import "@contracts/v1/messages"
+import "@contracts/v2/bonding-messages"
 import "@contracts/v2/fee-storage"
 
 /// Storage `CollectorStorage` is defined in `@contracts/v2/fee-storage`
@@ -95,6 +96,37 @@ fun FeeCollectorV2.sendDedustNativePayout(
         value: config.value,
         dest: self.address,
         body: DedustNativePayout { queryId, rest },
+    });
+    return net.send(from, genericMsg);
+}
+
+fun FeeCollectorV2.sendTakeMigrationPoolState(
+    self,
+    from: address,
+    queryId: uint64,
+    status: MigrationPoolStatus,
+    depositActive: bool,
+    swapActive: bool,
+    liquidity: coins,
+    reserveX: coins,
+    reserveY: coins,
+    rest: RemainingBitsAndRefs,
+    config: SendParams = {},
+): SendResultList {
+    val genericMsg = createMessage({
+        bounce: config.bounce,
+        value: config.value,
+        dest: self.address,
+        body: TakeMigrationPoolState {
+            queryId,
+            status,
+            depositActive,
+            swapActive,
+            liquidity,
+            reserveX,
+            reserveY,
+            rest,
+        },
     });
     return net.send(from, genericMsg);
 }

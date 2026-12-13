@@ -18,6 +18,7 @@ import "@contracts/v2/buyback-messages"
 import "@contracts/v2/buyback-storage"
 import "@contracts/v2/fee-storage"
 import "@contracts/v2/wallet-messages"
+import "@tests/shared/dedust"
 import "migration"
 
 fun launchBuyback(
@@ -234,7 +235,47 @@ get fun `test buyback: DeDust TON and token fees burn without touching protocol 
                     .endCell(),
             ) }),
     );
-    collector.sendCollectPoolFees(user, 12, { value: ton("0.4") });
+    val collectedNative = net
+        .runGetMethod<SimulationPoolData>(
+            curve.getPoolAddress(),
+            "get_pool_data",
+        )
+        .creatorFeeX;
+    val creatorBefore = splitter.getSplitterData().creatorTon;
+    val collection = v2Cursor(
+        user,
+        collector.address,
+        ton("0.4"),
+        CollectPoolFees { queryId: 12 },
+    );
+    collection.executeN(1);
+    val priorBalance = testing.getAccountBalance(collector.address);
+    // A separate pool payment arrives before the collection's funded response.
+    val otherNative = ton("0.01");
+    val otherPayout = net.send(
+        curve.getPoolAddress(),
+        createMessage({
+            bounce: false,
+            dest: collector.address,
+            value: otherNative,
+            body: DedustNativePayout {
+                queryId: 42,
+                rest: beginCell().toSlice(),
+            },
+        }),
+    );
+    expect(otherPayout).toHaveSuccessfulTx<DedustNativePayout>({ to: collector.address });
+    expect(otherPayout.findTransaction<CreditNativeFees>() == null).toEqual(true);
+    expect(testing.getAccountBalance(collector.address)).toBeGreaterOrEqual(priorBalance);
+    val settled = collection.executeAllRemaining();
+    collection.close();
+    expect(settled).toHaveSuccessfulTx<TakeMigrationPoolState>({ to: collector.address });
+    val nativeTotal = collectedNative + otherNative;
+    val protocolNative = nativeTotal * 10 / 110;
+    val collected = splitter.getSplitterData();
+    expect(collectedNative > 0).toEqual(true);
+    expect(collected.protocolTon - protocolBefore).toEqual(protocolNative);
+    expect(collected.creatorTon - creatorBefore).toEqual(nativeTotal - protocolNative);
     val collectedTokens = v2Tokens(minter, collector.address);
     expect(collectedTokens > 0).toEqual(true);
     collector.sendSweepCollectedTokens(user, 13, collectedTokens, { value: ton("0.4") });

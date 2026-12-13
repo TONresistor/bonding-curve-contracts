@@ -18,9 +18,12 @@ type CollectorMessages =
     | CollectPoolFees
     | SweepCollectedTokens
     | DedustNativePayout
+    | TakeMigrationPoolState
     | ReturnExcessesBack
     | TopUpTons
     | RetryCollectedFees
+
+const NATIVE_RELAY_VALUE: coins = ton("0.03")
 
 fun onInternalMessage(in: InMessage) {
     if (in.body.isEmpty()) {
@@ -49,17 +52,27 @@ fun onInternalMessage(in: InMessage) {
             assert (s.initialized && in.valueCoins >= ton("0.4")) throw 48;
             val id = s.nextId;
             s.nextId += 1;
-            createMessage({ bounce: true, dest: collectorPool(
-                    s,
-                ), value: ton("0.3"), body: DedustClaimCreatorFees {
+            reserveGramsOnBalance(
+                max(contract.getOriginalBalance() - in.valueCoins, 0),
+                RESERVE_MODE_EXACT_AMOUNT | RESERVE_MODE_BOUNCE_ON_ACTION_FAIL,
+            );
+            val pool = collectorPool(s);
+            createMessage({ bounce: true, dest: pool, value: ton("0.3"), body: DedustClaimCreatorFees {
                     queryId: id,
                     to: contract.getAddress(),
                     excessesTo: in.senderAddress,
-                } }).send(SEND_MODE_PAY_FEES_SEPARATELY);
+                } }).send(SEND_MODE_PAY_FEES_SEPARATELY | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
+            // Same-account ordering places the funded state reply after the native fee payout.
+            createMessage({ bounce: true, dest: pool, value: ton("0.07"), body: ProvideMigrationPoolState {
+                    queryId: id,
+                } }).send(SEND_MODE_PAY_FEES_SEPARATELY | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
         }
         DedustNativePayout => {
             assert (in.senderAddress == collectorPool(s)) throw 73;
-            s.nativeAccrued += in.valueCoins;
+            recordNativePayout(mutate s, in.valueCoins, in.valueCoins);
+        }
+        TakeMigrationPoolState => {
+            assert (in.senderAddress == collectorPool(s)) throw 73;
             flushCollectedNative(mutate s);
         }
         RetryCollectedFees => {
@@ -104,8 +117,18 @@ fun onBouncedMessage(in: InMessageBounced) {
     }
     in.bouncedBody.skipBouncedPrefix();
     val msg = lazy CreditNativeFees.fromSlice(in.bouncedBody);
-    s.nativeAccrued += msg.amount;
+    recordNativePayout(mutate s, msg.amount, in.valueCoins);
     contract.setData(s.toCell());
+}
+
+fun recordNativePayout(mutate s: CollectorStorage, amount: coins, received: coins) {
+    if (amount == 0) {
+        return;
+    }
+    if (s.nativeAccrued == 0) {
+        s.nativeReserveFloor = max(contract.getOriginalBalance() - received, 0);
+    }
+    s.nativeAccrued += amount;
 }
 
 fun flushCollectedNative(mutate s: CollectorStorage) {
@@ -113,18 +136,23 @@ fun flushCollectedNative(mutate s: CollectorStorage) {
     if (amount == 0) {
         return;
     }
-    val id = s.nextId;
-    s.nextId += 1;
-    s.nativeAccrued = 0;
-    createMessage({
+    reserveGramsOnBalance(
+        s.nativeReserveFloor,
+        RESERVE_MODE_EXACT_AMOUNT | RESERVE_MODE_BOUNCE_ON_ACTION_FAIL,
+    );
+    val payout = createMessage({
         bounce: true,
         dest: splitterAddress(contract.getAddress(), s.minter, s.recipients),
-        value: amount + ton("0.03"),
+        value: amount + NATIVE_RELAY_VALUE,
         body: CreditNativeFees {
-            queryId: id,
+            queryId: s.nextId,
             amount,
         },
-    }).send(SEND_MODE_PAY_FEES_SEPARATELY | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
+    });
+    s.nextId += 1;
+    s.nativeAccrued = 0;
+    s.nativeReserveFloor = 0;
+    payout.send(SEND_MODE_PAY_FEES_SEPARATELY | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
 }
 
 get fun get_splitter_address(): address {
