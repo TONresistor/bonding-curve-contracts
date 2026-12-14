@@ -59,7 +59,7 @@ get fun `test v2: presets, slippage and gas rejected before launch`() {
         ),
     ).toHaveFailedTx<CreateLaunch>({ to: master.address, exitCode: 49 });
     o.minDevTokens = 0;
-    o.creatorFeeBps = 101;
+    o.creatorFeeBps = 1001;
     expect(
         master.sendCreateLaunch(
             owner.address,
@@ -71,7 +71,7 @@ get fun `test v2: presets, slippage and gas rejected before launch`() {
         ),
     ).toHaveFailedTx<CreateLaunch>({ to: master.address, exitCode: 49 });
     o.creatorFeeBps = 100;
-    o.supply = 123;
+    o.supply = 0;
     expect(
         master.sendCreateLaunch(
             owner.address,
@@ -164,12 +164,12 @@ get fun `test v2: failed mint cancels launch and refunds dev funds once`() {
     var expensive = original;
     var prices = expensive.getGasPrices(BASECHAIN);
     var other = prices.other;
-    other.gasPrice *= 1000;
+    other.gasPrice *= 100;
     prices.other = other;
     expensive.setGasPrices(prices, BASECHAIN);
     testing.setConfig(expensive);
-    val failed = cursor.executeTill<MintCurveWallet>({ to: minter });
-    expect(failed).toHaveFailedTx<MintCurveWallet>({ to: minter, exitCode: 48 });
+    val failed = cursor.executeTill<MintLaunchTokens>({ to: minter });
+    expect(failed).toHaveFailedTx<MintLaunchTokens>({ to: minter, exitCode: 48 });
     testing.setConfig(original);
     val recovery = cursor.executeAllRemaining();
     cursor.close();
@@ -191,6 +191,18 @@ get fun `test v2: failed mint cancels launch and refunds dev funds once`() {
     ).toHaveFailedTx<BuyJettons>({ to: curve.address, exitCode: 72 });
     curve.sendLaunchMintFailed(minter, 1, { value: ton("0.05") });
     expect(master.getMasterData().totalLaunches).toEqual(0);
+    val relaunch = master.sendReinitializeCurve(
+        owner.address,
+        10,
+        owner.address,
+        42,
+        beginCell().endCell(),
+        o,
+        { value: ton("1"), bounce: true },
+    );
+    expect(relaunch).toHaveFailedTx<ReinitializeCurve>({ to: master.address, exitCode: 72 });
+    expect(relaunch.findTransaction<InitializeCurve>({ to: curve.address }) == null).toEqual(true);
+    expect(master.getMasterData().feesBalance).toEqual(0);
 }
 
 get fun `test v2: reproduce zero-token dev receipt spoof`() {

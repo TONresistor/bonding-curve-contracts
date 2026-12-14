@@ -12,7 +12,7 @@ import "../v1/storage"
 
 contract JettonWalletV2 {
     author: "The Tolk Team; bonding-curve-contracts"
-    version: "2.1-v2"
+    version: "2.1.0"
     description: "Reference-derived jetton wallet with authenticated V2 delivery receipts"
     incomingMessages: AllowedMessageToWallet
     storage: WalletStorageV2
@@ -26,6 +26,10 @@ type AllowedMessageToWallet =
     | InternalTransferStep
     | InternalTransferTracked
     | InternalCurveMint
+    | InternalLaunchMint
+    | ProbeLaunchSettlement
+    | InspectLaunchMint
+    | ProbeMigrationJettonRefund
     | TopUpTons
 
 type BounceOpToHandle =
@@ -63,6 +67,12 @@ fun onBouncedMessage(in: InMessageBounced) {
 
     var storage = lazy WalletStorageV2.load();
     storage.jettonBalance += restoreAmount;
+    if (tracked && storage.isCurveWallet()) {
+        val pending = storage.refund();
+        if (!pending.received && pending.queryId == id && pending.amount == restoreAmount) {
+            storage.setRefund({ pool: null, queryId: 0, amount: 0 });
+        }
+    }
     storage.save();
     if (burn) {
         assert (in.senderAddress == storage.minterAddress) throw ERROR_NOT_VALID_WALLET;
@@ -88,27 +98,127 @@ fun onInternalMessage(in: InMessage) {
     val msg = lazy AllowedMessageToWallet.fromSlice(in.body);
 
     match (msg) {
-        InternalCurveMint => {
+        ProbeMigrationJettonRefund => {
+            val storage = lazy WalletStorageV2.load();
+            assert (in.senderAddress == storage.ownerAddress) throw ERROR_NOT_OWNER;
+            val refund = storage.refund();
+            if (
+                refund.received && msg.queryId == refund.queryId &&
+                msg.depositGeneration == refund.depositGeneration
+            ) {
+                createMessage({ bounce: false, dest: storage.ownerAddress, value: 0, body: MigrationJettonRefund {
+                        queryId: refund.queryId,
+                        depositGeneration: refund.depositGeneration,
+                        amount: refund.amount,
+                        closingDeposit: refund.closingDeposit,
+                    } }).send(
+                    SEND_MODE_CARRY_ALL_REMAINING_MESSAGE_VALUE | SEND_MODE_BOUNCE_ON_ACTION_FAIL,
+                );
+            }
+        }
+        InspectLaunchMint => {
+            var storage = WalletStorageV2.load();
+            assert (
+                in.senderAddress == storage.minterAddress && msg.leg <= 1
+            ) throw ERROR_NOT_VALID_WALLET;
+            val cached = storage.launchReceipt();
+            var delivered = false;
+            var amount: coins = 0;
+            if (cached != null) {
+                val receipt = cached!.load();
+                delivered = receipt.queryId == msg.leg + 1 && receipt.curve == msg.curve;
+                amount = receipt.amount;
+            }
+            reserveToncoinsOnBalance(
+                max(contract.getOriginalBalance() - in.valueCoins, 0),
+                RESERVE_MODE_EXACT_AMOUNT | RESERVE_MODE_BOUNCE_ON_ACTION_FAIL,
+            );
+            createMessage({ bounce: false, dest: in.senderAddress, value: 0, body: LaunchMintInspection {
+                    queryId: msg.queryId,
+                    leg: msg.leg,
+                    delivered,
+                    amount,
+                } }).send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
+        }
+        ProbeLaunchSettlement => {
+            assert (msg.leg <= 1) throw Errors.InvalidMessage;
             val storage = WalletStorageV2.load();
+            val cached = storage.launchReceipt();
+            if (cached != null) {
+                val receipt = cached!.load();
+                assert (receipt.curve == in.senderAddress) throw ERROR_NOT_OWNER;
+                replyLaunchSettlement(
+                    in.senderAddress,
+                    msg.queryId,
+                    msg.leg,
+                    receipt.queryId == msg.leg + 1,
+                    receipt.amount,
+                    in.valueCoins,
+                    0,
+                );
+            } else {
+                replyLaunchSettlement(
+                    in.senderAddress,
+                    msg.queryId,
+                    msg.leg,
+                    false,
+                    0,
+                    in.valueCoins,
+                    0,
+                );
+            }
+        }
+        InternalLaunchMint => {
+            var storage = WalletStorageV2.load();
             assert (in.senderAddress == storage.minterAddress) throw ERROR_NOT_VALID_WALLET;
-            assert (!storage.isCurveWallet()) throw Errors.InvalidOp;
+            assert (msg.jettonAmount > 0) throw Errors.InvalidMessage;
+            assert (msg.queryId == (msg.protect ? 1 : 2)) throw Errors.InvalidMessage;
+            assert (storage.launchReceipt() == null) throw Errors.InvalidOp;
+            if (msg.protect) {
+                assert (
+                    storage.ownerAddress == msg.curve && !storage.isCurveWallet()
+                ) throw Errors.InvalidOp;
+                storage.protection = beginCell().storeBool(true).toSlice();
+            }
+            storage.jettonBalance += msg.jettonAmount;
+            storage.setLaunchReceipt({ queryId: msg.queryId, amount: msg.jettonAmount, curve: msg.curve });
+            storage.save();
+            val prior = max(contract.getOriginalBalance() - in.valueCoins, 0);
+            reserveToncoinsOnBalance(
+                max(prior, walletStorageReserve()),
+                RESERVE_MODE_EXACT_AMOUNT | RESERVE_MODE_BOUNCE_ON_ACTION_FAIL,
+            );
+            createMessage({ bounce: false, dest: msg.curve, value: 0, body: MintDelivered {
+                    queryId: msg.queryId,
+                    amount: msg.jettonAmount,
+                } }).send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
+        }
+        InternalCurveMint => {
             receiveTokens(
                 in.senderAddress,
                 in.valueCoins,
                 InternalTransferStep {
                     queryId: msg.queryId,
                     jettonAmount: msg.jettonAmount,
-                    transferInitiator: storage.ownerAddress,
-                    sendExcessesTo: storage.ownerAddress,
+                    transferInitiator: null,
+                    sendExcessesTo: null,
                     forwardTonAmount: ton("0.05"),
                     forwardPayload: beginCell().storeUint(0, 1).toSlice(),
                 },
                 false,
                 true,
+                in.originalForwardFee,
             );
         }
         InternalTransferStep => {
-            receiveTokens(in.senderAddress, in.valueCoins, msg, false);
+            receiveTokens(
+                in.senderAddress,
+                in.valueCoins,
+                msg,
+                false,
+                false,
+                in.originalForwardFee,
+            );
         }
         InternalTransferTracked => {
             receiveTokens(
@@ -123,6 +233,8 @@ fun onInternalMessage(in: InMessage) {
                     forwardPayload: msg.forwardPayload,
                 },
                 true,
+                false,
+                in.originalForwardFee,
             );
         }
 
@@ -180,6 +292,11 @@ fun onInternalMessage(in: InMessage) {
             assert (in.senderAddress == storage.ownerAddress) throw ERROR_NOT_OWNER;
             assert (storage.jettonBalance >= msg.jettonAmount) throw ERROR_BALANCE_ERROR;
             storage.jettonBalance -= msg.jettonAmount;
+            if (storage.isCurveWallet()) {
+                val generation = migrationRefundGeneration(msg.customPayload);
+                assert (generation != null) throw Errors.InvalidMessage;
+                storage.setRefund({ pool: msg.transferRecipient, queryId: msg.queryId, amount: msg.jettonAmount, depositGeneration: generation! });
+            }
             storage.save();
 
             val deployMsg = createMessage({
@@ -205,7 +322,7 @@ fun onInternalMessage(in: InMessage) {
         }
 
         AskToBurnTracked => {
-            checkAmountIsEnoughToBurn(in.valueCoins);
+            checkWalletBurnBudget(in.valueCoins);
             var storage = WalletStorageV2.load();
             assert (in.senderAddress == storage.ownerAddress) throw ERROR_NOT_OWNER;
             assert (
@@ -222,7 +339,7 @@ fun onInternalMessage(in: InMessage) {
             );
         }
         AskToBurn => {
-            checkAmountIsEnoughToBurn(in.valueCoins);
+            checkWalletBurnBudget(in.valueCoins);
 
             var storage = lazy WalletStorageV2.load();
             assert (in.senderAddress == storage.ownerAddress) throw ERROR_NOT_OWNER;
@@ -269,8 +386,18 @@ fun receiveTokens(
     msg: InternalTransferStep,
     tracked: bool,
     protect: bool = false,
+    fwdFee: coins = 0,
 ) {
     var storage = lazy WalletStorageV2.load();
+    if (protect) {
+        assert (sender == storage.minterAddress) throw ERROR_NOT_VALID_WALLET;
+        assert (!storage.isCurveWallet()) throw Errors.InvalidOp;
+        val receipt = storage.launchReceipt();
+        storage.protection = beginCell().storeBool(true).toSlice();
+        if (receipt != null) {
+            storage.setLaunchReceipt(receipt!.load());
+        }
+    }
     if (sender != storage.minterAddress) {
         assert (
             sender ==
@@ -281,17 +408,51 @@ fun receiveTokens(
             )
         ) throw ERROR_NOT_VALID_WALLET;
     }
-    if (protect) {
-        assert (sender == storage.minterAddress) throw ERROR_NOT_VALID_WALLET;
-        storage.protection = beginCell().storeBool(true).toSlice();
+    var pending = storage.isCurveWallet()
+        ? storage.refund()
+        : CurveWalletRefund {
+            pool: null,
+            queryId: 0,
+            amount: 0,
+        };
+    // DeDust may return a rejected leg without funding a sell notification.
+    val fromPendingPool = !pending.received && pending.pool != null &&
+        msg.transferInitiator != null &&
+        msg.transferInitiator == pending.pool;
+    val (contextual, late, generation) = storage.isCurveWallet() && fromPendingPool
+        ? migrationPayoutContext(msg.forwardPayload)
+        : (false, false, null as uint64?);
+    val sameGeneration = generation != null && generation == pending.depositGeneration;
+    val poolRefund = fromPendingPool && msg.jettonAmount == pending.amount &&
+        (contextual
+            ? sameGeneration && (late || msg.queryId == pending.queryId)
+            : msg.queryId == pending.queryId);
+    if (contextual && fromPendingPool) {
+        assert (poolRefund) throw Errors.NotEnoughGas;
     }
-    if (storage.isCurveWallet() && sender != storage.minterAddress) {
-        assert (msg.forwardTonAmount >= MIN_CURVE_SELL_NOTIFICATION) throw Errors.NotEnoughGas;
+    if (storage.isCurveWallet() && sender != storage.minterAddress && !poolRefund) {
+        assert (
+            msg.forwardTonAmount >= minimumCurveSellNotification(fwdFee)
+        ) throw Errors.NotEnoughGas;
     }
     storage.jettonBalance += msg.jettonAmount;
+    if (poolRefund) {
+        pending.received = true;
+        pending.closingDeposit = late;
+        storage.setRefund(pending);
+    }
     storage.save();
+    val initiator = protect ? storage.ownerAddress : msg.transferInitiator;
+    val excessesTo = protect ? storage.ownerAddress : msg.sendExcessesTo;
 
-    if (msg.forwardTonAmount != 0) {
+    if (poolRefund) {
+        createMessage({ bounce: false, dest: storage.ownerAddress, value: ton("0.01"), body: MigrationJettonRefund {
+                queryId: pending.queryId,
+                depositGeneration: pending.depositGeneration,
+                amount: msg.jettonAmount,
+                closingDeposit: late,
+            } }).send(SEND_MODE_PAY_FEES_SEPARATELY | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
+    } else if (msg.forwardTonAmount != 0) {
         val notifyOwnerMsg = createMessage({
             bounce: BounceMode.NoBounce,
             dest: storage.ownerAddress,
@@ -299,7 +460,7 @@ fun receiveTokens(
             body: TransferNotificationForRecipient {
                 queryId: msg.queryId,
                 jettonAmount: msg.jettonAmount,
-                transferInitiator: msg.transferInitiator,
+                transferInitiator: initiator,
                 forwardPayload: msg.forwardPayload,
             },
         });
@@ -308,14 +469,11 @@ fun receiveTokens(
         );
     }
 
-    if (
-        (tracked || sender == storage.minterAddress) && msg.transferInitiator != null &&
-        msg.jettonAmount > 0
-    ) {
+    if ((tracked || sender == storage.minterAddress) && initiator != null && msg.jettonAmount > 0) {
         if (tracked) {
             createMessage({
                 bounce: false,
-                dest: msg.transferInitiator!,
+                dest: initiator!,
                 value: ton("0.01"),
                 body: TransferDelivered {
                     queryId: msg.queryId,
@@ -325,7 +483,7 @@ fun receiveTokens(
         } else {
             createMessage({
                 bounce: false,
-                dest: msg.transferInitiator!,
+                dest: initiator!,
                 value: ton("0.01"),
                 body: MintDelivered {
                     queryId: msg.queryId,
@@ -334,7 +492,7 @@ fun receiveTokens(
             }).send(SEND_MODE_PAY_FEES_SEPARATELY | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
         }
     }
-    if (msg.sendExcessesTo != null) {
+    if (excessesTo != null) {
         val toLeaveOnBalance = contract.getOriginalBalance() - value +
             contract.getStorageDuePayment();
         reserveGramsOnBalance(
@@ -344,7 +502,7 @@ fun receiveTokens(
 
         val excessesMsg = createMessage({
             bounce: BounceMode.NoBounce,
-            dest: msg.sendExcessesTo,
+            dest: excessesTo,
             value: 0,
             body: ReturnExcessesBack { queryId: msg.queryId },
         });
@@ -354,5 +512,5 @@ fun receiveTokens(
 }
 
 get fun get_min_sell_notification(): coins {
-    return WalletStorageV2.load().isCurveWallet() ? MIN_CURVE_SELL_NOTIFICATION : 0;
+    return WalletStorageV2.load().isCurveWallet() ? minimumCurveSellNotification() : 0;
 }

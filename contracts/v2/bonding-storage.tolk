@@ -1,5 +1,44 @@
 import "fee-storage"
 
+enum LaunchSettlementPhase: uint8 {
+    WaitingMints = 0
+    WaitingServices = 1
+    Ready = 2
+    Finalizing = 3
+    Complete = 4
+    Cancelled = 5
+}
+
+struct LaunchSettlement {
+    queryId: uint64
+    preExistingBalance: coins
+    phase: LaunchSettlementPhase
+    factoryConfirmed: bool = false
+    confirmInFlight: bool = false
+    dropInFlight: bool = false
+    retainedBufferLimit: coins = 0
+    recoveryId: uint64 = 0
+    recoveryPending: uint5 = 0
+    mintResolving: uint2 = 0
+}
+
+struct LaunchSettlementReply {
+    settlement: LaunchSettlement?
+    curveReceived: bool
+    devReceived: bool
+    adminDropped: bool
+    minimumRetryValue: coins
+    retainedBuffer: coins
+}
+
+struct CreationQuote {
+    minimumCreateValue: coins
+    protocolFee: coins
+    migrationPrefund: coins
+    operatingReserves: coins
+    executionBudget: coins
+}
+
 struct MigrationProgress {
     nativeQueryId: uint64
     jettonQueryId: uint64
@@ -7,6 +46,12 @@ struct MigrationProgress {
     jettonAmount: coins
     nativeRetry: bool
     jettonRetry: bool
+    depositGeneration: uint64 = 1
+    closingDeposit: bool = false
+    refundCheckId: uint64 = 0
+    pendingNativeRefund: bool = false
+    pendingJettonRefund: bool = false
+    pendingDepositClose: bool = false
 }
 
 const CURVE_STATE_MIGRATION_RETRY: uint8 = 6
@@ -18,8 +63,8 @@ struct LaunchOptions {
     devBuyAmount: coins
     minDevTokens: coins
     graduationThreshold: coins = ton("2000")
-    reserveRatio: uint8 = 5
-    minBuyBps: uint16 = 0
+    soldSupplyBps: uint16 = 8333
+    minBuyBps: uint16 = 0 // Reserved in the wire format; new launches require zero.
     maxBuyBps: uint16 = 0
     beneficiaries: Cell<FeeBeneficiaries>? = null
     buybackBurn: bool = false
@@ -113,6 +158,7 @@ struct BondingCurveStorage {
     pendingBuyTonInNet: coins
     progress: Cell<LaunchProgress>
     migration: Cell<MigrationProgress>? = null
+    settlement: Cell<LaunchSettlement>? = null
 }
 
 fun BondingCurveStorage.load(): BondingCurveStorage {
@@ -162,6 +208,8 @@ struct FeeRatesReply {
 }
 
 struct LaunchPreview {
+    minimumCreateValue: coins
+    migrationPrefund: coins
     minBuyTokens: coins
     maxBuyTokens: coins
     virtualTonReserve: coins

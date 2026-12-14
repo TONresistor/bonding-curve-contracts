@@ -5,6 +5,7 @@ import "@acton/emulation/testing"
 import "@acton/testing/expect"
 import "@wrappers/BondingCurveMasterV2.gen"
 import "@wrappers/BondingCurveV2.gen"
+import "@wrappers/FeeCollectorV2.gen"
 import "@wrappers/FeeSplitterV2.gen"
 import "@wrappers/JettonMinterV2.gen"
 import "@wrappers/JettonWallet.gen"
@@ -12,6 +13,82 @@ import "@contracts/v1/messages"
 import "@contracts/v2/bonding-storage"
 import "@contracts/v2/fee-storage"
 import "@contracts/v2/wallet-messages"
+
+get fun `test v2: a pool payout without relay funding leaves the collector reserve intact`() {
+    val owner = testing.treasury("collector-reserve-owner").address;
+    val protocol = testing.treasury("collector-reserve-protocol").address;
+    val collector = FeeCollectorV2.fromStorage({
+        minter: testing.treasury("collector-reserve-minter").address,
+        recipients: FeeRecipients {
+            creator: owner,
+            protocol,
+            creatorBps: 100,
+            curve: testing.treasury("collector-reserve-curve").address,
+        }.toCell(),
+        initialized: false,
+        nextId: 1,
+    });
+    val initialized = net.send(
+        owner,
+        createMessage({
+            bounce: false,
+            dest: AutoDeployAddress {
+                workchain: 0,
+                stateInit: collector.stateInit!,
+            },
+            value: ton("0.15"),
+            body: TopUpTons {},
+        }),
+    );
+    expect(initialized).toHaveSuccessfulTx<TopUpTons>({ to: collector.address });
+    val splitter = FeeSplitterV2.fromAddress(collector.getSplitterAddress());
+    expect(testing.isDeployed(splitter.address)).toEqual(true);
+    val reserve = testing.getAccountBalance(collector.address);
+    val received = ton("0.05");
+    // Exercise the receive handler with a payout from the configured pool role.
+    val payout = net.send(
+        collector.getPoolAddress(),
+        createMessage({
+            bounce: false,
+            dest: collector.address,
+            value: received,
+            body: DedustNativePayout {
+                queryId: 1,
+                rest: beginCell().toSlice(),
+            },
+        }),
+    );
+    expect(payout).toHaveSuccessfulTx<DedustNativePayout>({ to: collector.address });
+    expect(testing.getAccountBalance(collector.address)).toBeGreaterOrEqual(reserve);
+    val before = splitter.getSplitterData();
+    expect(before.creatorTon + before.protocolTon).toEqual(0);
+
+    val pendingRetry = testing.createTraceIterationCursor(
+        owner,
+        createMessage({
+            bounce: true,
+            dest: collector.address,
+            value: ton("0.05"),
+            body: RetryCollectedFees { queryId: 2 },
+        }),
+    );
+    pendingRetry.executeN(1);
+    val duplicate = collector.sendRetryCollectedFees(
+        owner,
+        3,
+        { value: ton("0.05"), bounce: true },
+    );
+    expect(duplicate.findTransaction<CreditNativeFees>() == null).toEqual(true);
+    val retry = pendingRetry.executeAllRemaining();
+    pendingRetry.close();
+    expect(
+        retry,
+    ).toHaveSuccessfulTx<CreditNativeFees>({ from: collector.address, to: splitter.address });
+    val after = splitter.getSplitterData();
+    val credited = after.creatorTon + after.protocolTon;
+    expect(credited).toEqual(received);
+    expect(testing.getAccountBalance(collector.address)).toBeGreaterOrEqual(reserve);
+}
 
 fun feeTestShares(): map<address, uint16> {
     var shares: map<address, uint16> = [];

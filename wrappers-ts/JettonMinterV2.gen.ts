@@ -166,6 +166,7 @@ class StackReader {
 
 type coins = bigint
 
+type uint3 = bigint
 type uint64 = bigint
 type uint256 = bigint
 
@@ -203,6 +204,566 @@ export const LaunchMintFailed = {
     },
     toCell(self: LaunchMintFailed): c.Cell {
         return makeCellFrom<LaunchMintFailed>(self, LaunchMintFailed.store);
+    }
+}
+
+/**
+ > enum LaunchMintPhase { 3 variants }
+ */
+export type LaunchMintPhase = bigint
+
+export const LaunchMintPhase = {
+    Issued: 0n,
+    Delivered: 1n,
+    Failed: 2n,
+
+    fromSlice(s: c.Slice): LaunchMintPhase {
+        return s.loadUintBig(2);
+    },
+    store(self: LaunchMintPhase, b: c.Builder): void {
+        b.storeUint(self, 2);
+    },
+    toCell(self: LaunchMintPhase): c.Cell {
+        return makeCellFrom<LaunchMintPhase>(self, LaunchMintPhase.store);
+    }
+}
+
+/**
+ > struct LaunchMintAttempt {
+ >     queryId: uint64
+ >     amount: coins
+ >     recipient: address
+ >     phase: LaunchMintPhase
+ > }
+ */
+export interface LaunchMintAttempt {
+    readonly $: 'LaunchMintAttempt'
+    queryId: uint64
+    amount: coins
+    recipient: c.Address
+    phase: LaunchMintPhase
+}
+
+export const LaunchMintAttempt = {
+    create(args: {
+        queryId: uint64
+        amount: coins
+        recipient: c.Address
+        phase: LaunchMintPhase
+    }): LaunchMintAttempt {
+        return {
+            $: 'LaunchMintAttempt',
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): LaunchMintAttempt {
+        return {
+            $: 'LaunchMintAttempt',
+            queryId: s.loadUintBig(64),
+            amount: s.loadCoins(),
+            recipient: s.loadAddress(),
+            phase: LaunchMintPhase.fromSlice(s),
+        }
+    },
+    store(self: LaunchMintAttempt, b: c.Builder): void {
+        b.storeUint(self.queryId, 64);
+        b.storeCoins(self.amount);
+        b.storeAddress(self.recipient);
+        LaunchMintPhase.store(self.phase, b);
+    },
+    toCell(self: LaunchMintAttempt): c.Cell {
+        return makeCellFrom<LaunchMintAttempt>(self, LaunchMintAttempt.store);
+    }
+}
+
+/**
+ > struct LaunchMintJournal {
+ >     curve: address
+ >     attempts: map<uint64, Cell<LaunchMintAttempt>>
+ > }
+ */
+export interface LaunchMintJournal {
+    readonly $: 'LaunchMintJournal'
+    curve: c.Address
+    attempts: c.Dictionary<uint64, CellRef<LaunchMintAttempt>> /* = [] as map<uint64, Cell<LaunchMintAttempt>> */
+}
+
+export const LaunchMintJournal = {
+    create(args: {
+        curve: c.Address
+        attempts: c.Dictionary<uint64, CellRef<LaunchMintAttempt>> /* = [] as map<uint64, Cell<LaunchMintAttempt>> */
+    }): LaunchMintJournal {
+        return {
+            $: 'LaunchMintJournal',
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): LaunchMintJournal {
+        return {
+            $: 'LaunchMintJournal',
+            curve: s.loadAddress(),
+            attempts: c.Dictionary.load<uint64, CellRef<LaunchMintAttempt>>(c.Dictionary.Keys.BigUint(64), createDictionaryValue<CellRef<LaunchMintAttempt>>(
+                (s) => loadCellRef<LaunchMintAttempt>(s, LaunchMintAttempt.fromSlice),
+                (v,b) => storeCellRef<LaunchMintAttempt>(v, b, LaunchMintAttempt.store)
+            ), s),
+        }
+    },
+    store(self: LaunchMintJournal, b: c.Builder): void {
+        b.storeAddress(self.curve);
+        b.storeDict<uint64, CellRef<LaunchMintAttempt>>(self.attempts, c.Dictionary.Keys.BigUint(64), createDictionaryValue<CellRef<LaunchMintAttempt>>(
+            (s) => loadCellRef<LaunchMintAttempt>(s, LaunchMintAttempt.fromSlice),
+            (v,b) => storeCellRef<LaunchMintAttempt>(v, b, LaunchMintAttempt.store)
+        ));
+    },
+    toCell(self: LaunchMintJournal): c.Cell {
+        return makeCellFrom<LaunchMintJournal>(self, LaunchMintJournal.store);
+    }
+}
+
+/**
+ > struct MinterStorageV2 {
+ >     totalSupply: coins
+ >     adminAddress: address?
+ >     nextAdminAddress: address?
+ >     metadata: cell
+ >     launchJournal: Cell<LaunchMintJournal>?
+ > }
+ */
+export interface MinterStorageV2 {
+    readonly $: 'MinterStorageV2'
+    totalSupply: coins
+    adminAddress: c.Address | null
+    nextAdminAddress: c.Address | null
+    metadata: c.Cell
+    launchJournal: CellRef<LaunchMintJournal> | null /* = null */
+}
+
+export const MinterStorageV2 = {
+    create(args: {
+        totalSupply: coins
+        adminAddress: c.Address | null
+        nextAdminAddress: c.Address | null
+        metadata: c.Cell
+        launchJournal?: CellRef<LaunchMintJournal> | null /* = null */
+    }): MinterStorageV2 {
+        return {
+            $: 'MinterStorageV2',
+            launchJournal: null,
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): MinterStorageV2 {
+        return {
+            $: 'MinterStorageV2',
+            totalSupply: s.loadCoins(),
+            adminAddress: s.loadMaybeAddress(),
+            nextAdminAddress: s.loadMaybeAddress(),
+            metadata: s.loadRef(),
+            launchJournal: s.loadBoolean() ? loadCellRef<LaunchMintJournal>(s, LaunchMintJournal.fromSlice) : null,
+        }
+    },
+    store(self: MinterStorageV2, b: c.Builder): void {
+        b.storeCoins(self.totalSupply);
+        b.storeAddress(self.adminAddress);
+        b.storeAddress(self.nextAdminAddress);
+        b.storeRef(self.metadata);
+        storeTolkNullable<CellRef<LaunchMintJournal>>(self.launchJournal, b,
+            (v,b) => storeCellRef<LaunchMintJournal>(v, b, LaunchMintJournal.store)
+        );
+    },
+    toCell(self: MinterStorageV2): c.Cell {
+        return makeCellFrom<MinterStorageV2>(self, MinterStorageV2.store);
+    }
+}
+
+/**
+ > struct (0xa0a0b087) ResolveLaunchMint {
+ >     queryId: uint64
+ >     leg: uint3
+ > }
+ */
+export interface ResolveLaunchMint {
+    readonly $: 'ResolveLaunchMint'
+    queryId: uint64
+    leg: uint3
+}
+
+export const ResolveLaunchMint = {
+    PREFIX: 0xa0a0b087,
+
+    create(args: {
+        queryId: uint64
+        leg: uint3
+    }): ResolveLaunchMint {
+        return {
+            $: 'ResolveLaunchMint',
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): ResolveLaunchMint {
+        loadAndCheckPrefix32(s, 0xa0a0b087, 'ResolveLaunchMint');
+        return {
+            $: 'ResolveLaunchMint',
+            queryId: s.loadUintBig(64),
+            leg: s.loadUintBig(3),
+        }
+    },
+    store(self: ResolveLaunchMint, b: c.Builder): void {
+        b.storeUint(0xa0a0b087, 32);
+        b.storeUint(self.queryId, 64);
+        b.storeUint(self.leg, 3);
+    },
+    toCell(self: ResolveLaunchMint): c.Cell {
+        return makeCellFrom<ResolveLaunchMint>(self, ResolveLaunchMint.store);
+    }
+}
+
+/**
+ > struct (0xa0a0b088) InspectLaunchMint {
+ >     queryId: uint64
+ >     leg: uint3
+ >     curve: address
+ > }
+ */
+export interface InspectLaunchMint {
+    readonly $: 'InspectLaunchMint'
+    queryId: uint64
+    leg: uint3
+    curve: c.Address
+}
+
+export const InspectLaunchMint = {
+    PREFIX: 0xa0a0b088,
+
+    create(args: {
+        queryId: uint64
+        leg: uint3
+        curve: c.Address
+    }): InspectLaunchMint {
+        return {
+            $: 'InspectLaunchMint',
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): InspectLaunchMint {
+        loadAndCheckPrefix32(s, 0xa0a0b088, 'InspectLaunchMint');
+        return {
+            $: 'InspectLaunchMint',
+            queryId: s.loadUintBig(64),
+            leg: s.loadUintBig(3),
+            curve: s.loadAddress(),
+        }
+    },
+    store(self: InspectLaunchMint, b: c.Builder): void {
+        b.storeUint(0xa0a0b088, 32);
+        b.storeUint(self.queryId, 64);
+        b.storeUint(self.leg, 3);
+        b.storeAddress(self.curve);
+    },
+    toCell(self: InspectLaunchMint): c.Cell {
+        return makeCellFrom<InspectLaunchMint>(self, InspectLaunchMint.store);
+    }
+}
+
+/**
+ > struct (0xa0a0b089) LaunchMintInspection {
+ >     queryId: uint64
+ >     leg: uint3
+ >     delivered: bool
+ >     amount: coins
+ > }
+ */
+export interface LaunchMintInspection {
+    readonly $: 'LaunchMintInspection'
+    queryId: uint64
+    leg: uint3
+    delivered: boolean
+    amount: coins
+}
+
+export const LaunchMintInspection = {
+    PREFIX: 0xa0a0b089,
+
+    create(args: {
+        queryId: uint64
+        leg: uint3
+        delivered: boolean
+        amount: coins
+    }): LaunchMintInspection {
+        return {
+            $: 'LaunchMintInspection',
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): LaunchMintInspection {
+        loadAndCheckPrefix32(s, 0xa0a0b089, 'LaunchMintInspection');
+        return {
+            $: 'LaunchMintInspection',
+            queryId: s.loadUintBig(64),
+            leg: s.loadUintBig(3),
+            delivered: s.loadBoolean(),
+            amount: s.loadCoins(),
+        }
+    },
+    store(self: LaunchMintInspection, b: c.Builder): void {
+        b.storeUint(0xa0a0b089, 32);
+        b.storeUint(self.queryId, 64);
+        b.storeUint(self.leg, 3);
+        b.storeBit(self.delivered);
+        b.storeCoins(self.amount);
+    },
+    toCell(self: LaunchMintInspection): c.Cell {
+        return makeCellFrom<LaunchMintInspection>(self, LaunchMintInspection.store);
+    }
+}
+
+/**
+ > struct (0xa0a0b08a) LaunchMintResolved {
+ >     queryId: uint64
+ >     leg: uint3
+ >     delivered: bool
+ >     failed: bool
+ >     amount: coins
+ > }
+ */
+export interface LaunchMintResolved {
+    readonly $: 'LaunchMintResolved'
+    queryId: uint64
+    leg: uint3
+    delivered: boolean
+    failed: boolean
+    amount: coins
+}
+
+export const LaunchMintResolved = {
+    PREFIX: 0xa0a0b08a,
+
+    create(args: {
+        queryId: uint64
+        leg: uint3
+        delivered: boolean
+        failed: boolean
+        amount: coins
+    }): LaunchMintResolved {
+        return {
+            $: 'LaunchMintResolved',
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): LaunchMintResolved {
+        loadAndCheckPrefix32(s, 0xa0a0b08a, 'LaunchMintResolved');
+        return {
+            $: 'LaunchMintResolved',
+            queryId: s.loadUintBig(64),
+            leg: s.loadUintBig(3),
+            delivered: s.loadBoolean(),
+            failed: s.loadBoolean(),
+            amount: s.loadCoins(),
+        }
+    },
+    store(self: LaunchMintResolved, b: c.Builder): void {
+        b.storeUint(0xa0a0b08a, 32);
+        b.storeUint(self.queryId, 64);
+        b.storeUint(self.leg, 3);
+        b.storeBit(self.delivered);
+        b.storeBit(self.failed);
+        b.storeCoins(self.amount);
+    },
+    toCell(self: LaunchMintResolved): c.Cell {
+        return makeCellFrom<LaunchMintResolved>(self, LaunchMintResolved.store);
+    }
+}
+
+/**
+ > struct (0xa0a0b085) ProbeLaunchSettlement {
+ >     queryId: uint64
+ >     leg: uint3
+ > }
+ */
+export interface ProbeLaunchSettlement {
+    readonly $: 'ProbeLaunchSettlement'
+    queryId: uint64
+    leg: uint3
+}
+
+export const ProbeLaunchSettlement = {
+    PREFIX: 0xa0a0b085,
+
+    create(args: {
+        queryId: uint64
+        leg: uint3
+    }): ProbeLaunchSettlement {
+        return {
+            $: 'ProbeLaunchSettlement',
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): ProbeLaunchSettlement {
+        loadAndCheckPrefix32(s, 0xa0a0b085, 'ProbeLaunchSettlement');
+        return {
+            $: 'ProbeLaunchSettlement',
+            queryId: s.loadUintBig(64),
+            leg: s.loadUintBig(3),
+        }
+    },
+    store(self: ProbeLaunchSettlement, b: c.Builder): void {
+        b.storeUint(0xa0a0b085, 32);
+        b.storeUint(self.queryId, 64);
+        b.storeUint(self.leg, 3);
+    },
+    toCell(self: ProbeLaunchSettlement): c.Cell {
+        return makeCellFrom<ProbeLaunchSettlement>(self, ProbeLaunchSettlement.store);
+    }
+}
+
+/**
+ > struct (0xa0a0b086) LaunchSettlementState {
+ >     queryId: uint64
+ >     leg: uint3
+ >     completed: bool
+ >     amount: coins
+ > }
+ */
+export interface LaunchSettlementState {
+    readonly $: 'LaunchSettlementState'
+    queryId: uint64
+    leg: uint3
+    completed: boolean
+    amount: coins
+}
+
+export const LaunchSettlementState = {
+    PREFIX: 0xa0a0b086,
+
+    create(args: {
+        queryId: uint64
+        leg: uint3
+        completed: boolean
+        amount: coins
+    }): LaunchSettlementState {
+        return {
+            $: 'LaunchSettlementState',
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): LaunchSettlementState {
+        loadAndCheckPrefix32(s, 0xa0a0b086, 'LaunchSettlementState');
+        return {
+            $: 'LaunchSettlementState',
+            queryId: s.loadUintBig(64),
+            leg: s.loadUintBig(3),
+            completed: s.loadBoolean(),
+            amount: s.loadCoins(),
+        }
+    },
+    store(self: LaunchSettlementState, b: c.Builder): void {
+        b.storeUint(0xa0a0b086, 32);
+        b.storeUint(self.queryId, 64);
+        b.storeUint(self.leg, 3);
+        b.storeBit(self.completed);
+        b.storeCoins(self.amount);
+    },
+    toCell(self: LaunchSettlementState): c.Cell {
+        return makeCellFrom<LaunchSettlementState>(self, LaunchSettlementState.store);
+    }
+}
+
+/**
+ > struct (0xa0a0b080) MintLaunchTokens {
+ >     queryId: uint64
+ >     jettonAmount: coins
+ >     mintRecipient: address
+ > }
+ */
+export interface MintLaunchTokens {
+    readonly $: 'MintLaunchTokens'
+    queryId: uint64
+    jettonAmount: coins
+    mintRecipient: c.Address
+}
+
+export const MintLaunchTokens = {
+    PREFIX: 0xa0a0b080,
+
+    create(args: {
+        queryId: uint64
+        jettonAmount: coins
+        mintRecipient: c.Address
+    }): MintLaunchTokens {
+        return {
+            $: 'MintLaunchTokens',
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): MintLaunchTokens {
+        loadAndCheckPrefix32(s, 0xa0a0b080, 'MintLaunchTokens');
+        return {
+            $: 'MintLaunchTokens',
+            queryId: s.loadUintBig(64),
+            jettonAmount: s.loadCoins(),
+            mintRecipient: s.loadAddress(),
+        }
+    },
+    store(self: MintLaunchTokens, b: c.Builder): void {
+        b.storeUint(0xa0a0b080, 32);
+        b.storeUint(self.queryId, 64);
+        b.storeCoins(self.jettonAmount);
+        b.storeAddress(self.mintRecipient);
+    },
+    toCell(self: MintLaunchTokens): c.Cell {
+        return makeCellFrom<MintLaunchTokens>(self, MintLaunchTokens.store);
+    }
+}
+
+/**
+ > struct (0xa0a0b081) InternalLaunchMint {
+ >     queryId: uint64
+ >     jettonAmount: coins
+ >     curve: address
+ >     protect: bool
+ > }
+ */
+export interface InternalLaunchMint {
+    readonly $: 'InternalLaunchMint'
+    queryId: uint64
+    jettonAmount: coins
+    curve: c.Address
+    protect: boolean
+}
+
+export const InternalLaunchMint = {
+    PREFIX: 0xa0a0b081,
+
+    create(args: {
+        queryId: uint64
+        jettonAmount: coins
+        curve: c.Address
+        protect: boolean
+    }): InternalLaunchMint {
+        return {
+            $: 'InternalLaunchMint',
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): InternalLaunchMint {
+        loadAndCheckPrefix32(s, 0xa0a0b081, 'InternalLaunchMint');
+        return {
+            $: 'InternalLaunchMint',
+            queryId: s.loadUintBig(64),
+            jettonAmount: s.loadCoins(),
+            curve: s.loadAddress(),
+            protect: s.loadBoolean(),
+        }
+    },
+    store(self: InternalLaunchMint, b: c.Builder): void {
+        b.storeUint(0xa0a0b081, 32);
+        b.storeUint(self.queryId, 64);
+        b.storeCoins(self.jettonAmount);
+        b.storeAddress(self.curve);
+        b.storeBit(self.protect);
+    },
+    toCell(self: InternalLaunchMint): c.Cell {
+        return makeCellFrom<InternalLaunchMint>(self, InternalLaunchMint.store);
     }
 }
 
@@ -292,6 +853,48 @@ export const InternalCurveMint = {
     },
     toCell(self: InternalCurveMint): c.Cell {
         return makeCellFrom<InternalCurveMint>(self, InternalCurveMint.store);
+    }
+}
+
+/**
+ > struct (0xa0a0b050) MintDelivered {
+ >     queryId: uint64
+ >     amount: coins
+ > }
+ */
+export interface MintDelivered {
+    readonly $: 'MintDelivered'
+    queryId: uint64
+    amount: coins
+}
+
+export const MintDelivered = {
+    PREFIX: 0xa0a0b050,
+
+    create(args: {
+        queryId: uint64
+        amount: coins
+    }): MintDelivered {
+        return {
+            $: 'MintDelivered',
+            ...args
+        }
+    },
+    fromSlice(s: c.Slice): MintDelivered {
+        loadAndCheckPrefix32(s, 0xa0a0b050, 'MintDelivered');
+        return {
+            $: 'MintDelivered',
+            queryId: s.loadUintBig(64),
+            amount: s.loadCoins(),
+        }
+    },
+    store(self: MintDelivered, b: c.Builder): void {
+        b.storeUint(0xa0a0b050, 32);
+        b.storeUint(self.queryId, 64);
+        b.storeCoins(self.amount);
+    },
+    toCell(self: MintDelivered): c.Cell {
+        return makeCellFrom<MintDelivered>(self, MintDelivered.store);
     }
 }
 
@@ -1013,54 +1616,6 @@ export const TopUpTons = {
 }
 
 /**
- > struct MinterStorage {
- >     totalSupply: coins
- >     adminAddress: address?
- >     nextAdminAddress: address?
- >     metadata: cell
- > }
- */
-export interface MinterStorage {
-    readonly $: 'MinterStorage'
-    totalSupply: coins
-    adminAddress: c.Address | null
-    nextAdminAddress: c.Address | null
-    metadata: c.Cell
-}
-
-export const MinterStorage = {
-    create(args: {
-        totalSupply: coins
-        adminAddress: c.Address | null
-        nextAdminAddress: c.Address | null
-        metadata: c.Cell
-    }): MinterStorage {
-        return {
-            $: 'MinterStorage',
-            ...args
-        }
-    },
-    fromSlice(s: c.Slice): MinterStorage {
-        return {
-            $: 'MinterStorage',
-            totalSupply: s.loadCoins(),
-            adminAddress: s.loadMaybeAddress(),
-            nextAdminAddress: s.loadMaybeAddress(),
-            metadata: s.loadRef(),
-        }
-    },
-    store(self: MinterStorage, b: c.Builder): void {
-        b.storeCoins(self.totalSupply);
-        b.storeAddress(self.adminAddress);
-        b.storeAddress(self.nextAdminAddress);
-        b.storeRef(self.metadata);
-    },
-    toCell(self: MinterStorage): c.Cell {
-        return makeCellFrom<MinterStorage>(self, MinterStorage.store);
-    }
-}
-
-/**
  > struct JettonDataReply {
  >     totalSupply: int
  >     mintable: bool
@@ -1195,7 +1750,7 @@ function calculateDeployedAddress(code: c.Cell, data: c.Cell, options: DeployedA
 }
 
 export class JettonMinterV2 implements c.Contract {
-    static CodeCell = c.Cell.fromBase64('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');
+    static CodeCell = c.Cell.fromBase64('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');
 
     static Errors = {
         'Errors.BalanceError': 47,
@@ -1224,10 +1779,11 @@ export class JettonMinterV2 implements c.Contract {
         adminAddress: c.Address | null
         nextAdminAddress: c.Address | null
         metadata: c.Cell
+        launchJournal?: CellRef<LaunchMintJournal> | null /* = null */
     }, deployedOptions?: DeployedAddrOptions) {
         const initialState = {
             code: deployedOptions?.overrideContractCode ?? JettonMinterV2.CodeCell,
-            data: MinterStorage.toCell(MinterStorage.create(emptyStorage)),
+            data: MinterStorageV2.toCell(MinterStorageV2.create(emptyStorage)),
         };
         const address = calculateDeployedAddress(initialState.code, initialState.data, deployedOptions ?? {});
         return new JettonMinterV2(address, initialState);
@@ -1248,6 +1804,37 @@ export class JettonMinterV2 implements c.Contract {
         tonAmount: coins
     }) {
         return MintCurveWallet.toCell(MintCurveWallet.create(body));
+    }
+
+    static createCellOfMintLaunchTokens(body: {
+        queryId: uint64
+        jettonAmount: coins
+        mintRecipient: c.Address
+    }) {
+        return MintLaunchTokens.toCell(MintLaunchTokens.create(body));
+    }
+
+    static createCellOfProbeLaunchSettlement(body: {
+        queryId: uint64
+        leg: uint3
+    }) {
+        return ProbeLaunchSettlement.toCell(ProbeLaunchSettlement.create(body));
+    }
+
+    static createCellOfResolveLaunchMint(body: {
+        queryId: uint64
+        leg: uint3
+    }) {
+        return ResolveLaunchMint.toCell(ResolveLaunchMint.create(body));
+    }
+
+    static createCellOfLaunchMintInspection(body: {
+        queryId: uint64
+        leg: uint3
+        delivered: boolean
+        amount: coins
+    }) {
+        return LaunchMintInspection.toCell(LaunchMintInspection.create(body));
     }
 
     static createCellOfBurnNotificationForMinter(body: {
@@ -1335,6 +1922,53 @@ export class JettonMinterV2 implements c.Contract {
         return provider.internal(via, {
             value: msgValue,
             body: MintCurveWallet.toCell(MintCurveWallet.create(body)),
+            ...extraOptions
+        });
+    }
+
+    async sendMintLaunchTokens(provider: ContractProvider, via: Sender, msgValue: coins, body: {
+        queryId: uint64
+        jettonAmount: coins
+        mintRecipient: c.Address
+    }, extraOptions?: ExtraSendOptions) {
+        return provider.internal(via, {
+            value: msgValue,
+            body: MintLaunchTokens.toCell(MintLaunchTokens.create(body)),
+            ...extraOptions
+        });
+    }
+
+    async sendProbeLaunchSettlement(provider: ContractProvider, via: Sender, msgValue: coins, body: {
+        queryId: uint64
+        leg: uint3
+    }, extraOptions?: ExtraSendOptions) {
+        return provider.internal(via, {
+            value: msgValue,
+            body: ProbeLaunchSettlement.toCell(ProbeLaunchSettlement.create(body)),
+            ...extraOptions
+        });
+    }
+
+    async sendResolveLaunchMint(provider: ContractProvider, via: Sender, msgValue: coins, body: {
+        queryId: uint64
+        leg: uint3
+    }, extraOptions?: ExtraSendOptions) {
+        return provider.internal(via, {
+            value: msgValue,
+            body: ResolveLaunchMint.toCell(ResolveLaunchMint.create(body)),
+            ...extraOptions
+        });
+    }
+
+    async sendLaunchMintInspection(provider: ContractProvider, via: Sender, msgValue: coins, body: {
+        queryId: uint64
+        leg: uint3
+        delivered: boolean
+        amount: coins
+    }, extraOptions?: ExtraSendOptions) {
+        return provider.internal(via, {
+            value: msgValue,
+            body: LaunchMintInspection.toCell(LaunchMintInspection.create(body)),
             ...extraOptions
         });
     }

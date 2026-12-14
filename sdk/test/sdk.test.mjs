@@ -12,6 +12,202 @@ const wallet = Address.parseRaw('0:' + '33'.repeat(32));
 const config = { supplyTokens: 1_000_000_000, creatorFeeBps: 100 };
 const hash = (cell) => BigInt('0x' + cell.hash().toString('hex')).toString();
 
+function launchQuoteStack(minimum) {
+  return new TupleReader(
+    [minimum, 200_000_000n, 0n, 100_000_000n, minimum - 300_000_000n].map((value) => ({
+      type: 'int',
+      value,
+    })),
+  );
+}
+
+test('prepareLaunch uses the factory quote without changing the launch request', async () => {
+  const uri = 'https://example.com/quoted-token.json';
+  const launch = { ...config, devBuyAmount: 0n };
+  const expected = sdk.createLaunch(curve, launch, uri, 7n, 42n);
+  const minimum = 490_000_000n;
+  let calls = 0;
+  const client = new sdk.LaunchpadV2((address) => ({
+    get: async (method, args) => {
+      calls++;
+      assert.equal(address.toRawString(), curve.toRawString());
+      assert.equal(method, 'get_create_launch_quote');
+      assert.equal(args[1].cell.hash().toString('hex'), expected.body.hash().toString('hex'));
+      return { stack: launchQuoteStack(minimum) };
+    },
+  }));
+  const pending = client.prepareLaunch(curve, owner, launch, uri, 7n, 42n);
+  launch.devBuyAmount = 10n * sdk.NANO;
+  const prepared = await pending;
+  assert.equal(calls, 1);
+  assert.equal(prepared.quote.minimumCreateValue, minimum);
+  assert.equal(prepared.transaction.value, minimum);
+  assert.ok(prepared.transaction.to.equals(expected.to));
+  assert.equal(prepared.transaction.bounce, expected.bounce);
+  assert.equal(
+    prepared.transaction.body.hash().toString('hex'),
+    expected.body.hash().toString('hex'),
+  );
+  assert.equal(expected.value, sdk.NANO);
+  assert.equal(sdk.createLaunch(curve, config, uri, 7n, 42n, minimum).value, minimum);
+  assert.throws(() => sdk.createLaunch(curve, config, uri, 7n, 42n, -1n));
+});
+
+test('new launches quote only the optional cap and reject a creator minimum locally', async () => {
+  const quotedLimits = [];
+  const quoteError = new Error('get_create_launch_quote failed with exit code 49');
+  const client = new sdk.LaunchpadV2(() => ({
+    get: async (method, args) => {
+      assert.equal(method, 'get_create_launch_quote');
+      const { minBuyBps, maxBuyBps, minDevTokens } = CreateLaunch.fromSlice(
+        args[1].cell.beginParse(),
+      ).options.ref;
+      quotedLimits.push([minBuyBps, maxBuyBps]);
+      if (minDevTokens > 0n) throw quoteError;
+      return { stack: launchQuoteStack(490_000_000n) };
+    },
+  }));
+  const prepare = (limits) =>
+    client.prepareLaunch(
+      curve,
+      owner,
+      { ...config, creatorFeeBps: 0, ...limits },
+      'token.json',
+      7n,
+    );
+
+  await prepare({});
+  await prepare({ minBuyBps: 0, maxBuyBps: 1000 });
+  await assert.rejects(
+    prepare({ devBuyAmount: sdk.NANO, minDevTokens: 1_000_000_000n * sdk.NANO }),
+    (e) => e === quoteError,
+  );
+  for (const minBuyBps of [800, 1000, 6000]) {
+    const retired = { ...config, minBuyBps };
+    assert.throws(() => sdk.createLaunch(curve, retired, 'token.json', 7n), /must be zero/);
+    await assert.rejects(prepare(retired), /must be zero/);
+  }
+  let reads = 0;
+  const { body } = sdk.createLaunch(
+    curve,
+    {
+      ...config,
+      get minBuyBps() {
+        return reads++ === 0 ? 0 : 800;
+      },
+    },
+    'token.json',
+    7n,
+  );
+  assert.equal(CreateLaunch.fromSlice(body.beginParse()).options.ref.minBuyBps, 0n);
+  assert.equal(reads, 1);
+  assert.deepEqual(quotedLimits, [
+    [0n, 0n],
+    [0n, 1000n],
+    [0n, 0n],
+  ]);
+});
+
+test('historical launch options preserve the minimum when deriving an existing address', async () => {
+  const client = new sdk.LaunchpadV2(() => ({
+    get: async (method, args) => {
+      assert.equal(method, 'get_launch_address');
+      const options = LaunchOptions.fromSlice(args[2].cell.beginParse());
+      assert.equal(options.minBuyBps, 800n);
+      assert.equal(options.maxBuyBps, 1000n);
+      return {
+        stack: new TupleReader([
+          { type: 'slice', cell: beginCell().storeAddress(curve).endCell() },
+        ]),
+      };
+    },
+  }));
+  assert.ok(
+    (
+      await client.getLaunchAddress(curve, owner, 7n, {
+        ...config,
+        minBuyBps: 800,
+        maxBuyBps: 1000,
+      })
+    ).equals(curve),
+  );
+});
+
+test('launch settlement getter decodes pending state and absent progress', async () => {
+  let present = true;
+  const client = new sdk.LaunchpadV2(() => ({
+    get: async (method) => {
+      assert.equal(method, 'get_launch_settlement');
+      const stack = present
+        ? [491n, 0n, 3n, -1n, 0n, 0n, 0n, 7n, 16n, 0n, -1n, -1n, -1n, -1n, 0n, 0n].map((value) => ({
+            type: 'int',
+            value,
+          }))
+        : [
+            ...Array.from({ length: 10 }, () => ({ type: 'null' })),
+            ...[0n, 0n, 0n, 0n, 0n, 0n].map((value) => ({ type: 'int', value })),
+          ];
+      return { stack: new TupleReader(stack) };
+    },
+  }));
+  const state = await client.getLaunchSettlement(curve);
+  assert.equal(state.settlement.phase, 3n);
+  assert.equal(state.settlement.queryId, 491n);
+  assert.equal(state.settlement.factoryConfirmed, true);
+  assert.equal(state.settlement.retainedBufferLimit, 0n);
+  assert.equal(state.retainedBuffer, 0n);
+  assert.equal(state.settlement.recoveryId, 7n);
+  assert.equal(state.settlement.recoveryPending, 16n);
+  assert.equal(state.settlement.mintResolving, 0n);
+  assert.equal(state.adminDropped, true);
+  assert.equal(state.minimumRetryValue, 0n);
+  present = false;
+  assert.equal((await client.getLaunchSettlement(curve)).settlement, null);
+});
+
+test('migration getter decodes deposit generation, closing state and absent progress', async () => {
+  let present = true;
+  const client = new sdk.LaunchpadV2(() => ({
+    get: async (method) => {
+      assert.equal(method, 'get_migration_data');
+      const fields = present
+        ? [2n, 1n, 100n, 200n, -1n, 0n, 7n, -1n, 4n, 0n, -1n, -1n, -1n].map((value) => ({
+            type: 'int',
+            value,
+          }))
+        : [...Array.from({ length: 12 }, () => ({ type: 'null' })), { type: 'int', value: 0n }];
+      return { stack: new TupleReader(fields) };
+    },
+  }));
+  const progress = await client.curve(curve).getMigrationData();
+  assert.equal(progress.nativeQueryId, 2n);
+  assert.equal(progress.jettonQueryId, 1n);
+  assert.equal(progress.depositGeneration, 7n);
+  assert.equal(progress.closingDeposit, true);
+  assert.equal(progress.refundCheckId, 4n);
+  assert.equal(progress.pendingNativeRefund, false);
+  assert.equal(progress.pendingJettonRefund, true);
+  assert.equal(progress.pendingDepositClose, true);
+  assert.equal(progress.nativeRetry, true);
+  assert.equal(progress.jettonRetry, false);
+  present = false;
+  assert.equal(await client.curve(curve).getMigrationData(), null);
+});
+
+test('reserve ratio presets serialize as V2.1 sold supply basis points', () => {
+  for (const [reserveRatio, expectedBps] of [
+    [3, 7500n],
+    [5, 8333n],
+    [8, 8889n],
+  ]) {
+    const options = sdk.launchOptions({ ...config, reserveRatio });
+    const decoded = LaunchOptions.fromSlice(LaunchOptions.toCell(options).beginParse());
+    assert.equal(decoded.soldSupplyBps, expectedBps);
+    assert.equal('reserveRatio' in options, false);
+  }
+  assert.equal(sdk.launchOptions(config).soldSupplyBps, 8333n);
+});
+
 test('payload hashes match Tolk serializers for all 135 launch presets and trade/fee messages', () => {
   const output = execFileSync('acton', ['script', 'sdk/test/vectors.tolk'], {
     cwd: new URL('../../', import.meta.url),
@@ -112,8 +308,7 @@ test('reject invalid presets, shares, limits and integer amounts', () => {
     { creatorFeeBps: 99 },
     { graduationTon: 42 },
     { reserveRatio: 4 },
-    { minBuyBps: 100, maxBuyBps: 100 },
-    { minBuyBps: 10000 },
+    { maxBuyBps: 10001 },
     { minBuyBps: 0.5 },
     { devBuyAmount: -1n },
     { devBuyAmount: 1 },
@@ -192,12 +387,24 @@ test('TON Connect and Sender preserve value, payload and destination', async () 
   assert.ok(sent.body.equals(tx.body));
 });
 
-test('prepareBuy uses gross quote, explicit slippage and refuses closed curves', async () => {
+test('prepareBuy uses the gross quote and rejects closed curves and over-cap purchases', async () => {
   let status = 1n;
+  let cap = 0n;
   const client = new sdk.LaunchpadV2(() => ({
     get: async (method, args) => {
       if (method === 'get_launch_status')
         return { stack: new TupleReader([{ type: 'int', value: status }]) };
+      if (method === 'get_launch_options')
+        return {
+          stack: new TupleReader([
+            ...[10_000n, 100n, 0n, 0n, 2000n * sdk.NANO, 8333n, 0n, cap].map((value) => ({
+              type: 'int',
+              value,
+            })),
+            { type: 'null' },
+            { type: 'int', value: 0n },
+          ]),
+        };
       assert.equal(method, 'get_quote_buy');
       assert.equal(args[0].value, sdk.NANO);
       return { stack: new TupleReader([{ type: 'int', value: 1000n }]) };
@@ -206,6 +413,10 @@ test('prepareBuy uses gross quote, explicit slippage and refuses closed curves',
   const prepared = await client.prepareBuy(curve, sdk.NANO, 300, 42n);
   assert.equal(prepared.minOutput, 970n);
   assert.equal(BuyJettons.fromSlice(prepared.transaction.body.beginParse()).minJettonsOut, 970n);
+  cap = 1000n;
+  assert.equal((await client.prepareBuy(curve, sdk.NANO, 300)).quote, 1000n);
+  cap = 999n;
+  await assert.rejects(client.prepareBuy(curve, sdk.NANO, 300), /purchase cap/);
   status = 2n;
   await assert.rejects(client.prepareBuy(curve, sdk.NANO, 300), /not trading/);
 });

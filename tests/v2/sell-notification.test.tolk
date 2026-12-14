@@ -83,13 +83,13 @@ get fun `test v2: underfunded sell notifications bounce and restore all tokens`(
         buyer,
     ) = notificationSetup();
     val curveWallet = JettonWalletV2.fromAddress(minter.getWalletAddress(curve.address));
-    expect(curveWallet.getMinSellNotification()).toEqual(ton("0.2"));
+    expect(curveWallet.getMinSellNotification()).toEqual(ton("0.05"));
     expect(JettonWalletV2.fromAddress(wallet.address).getMinSellNotification()).toEqual(0);
     val before = wallet.getWalletData().jettonBalance;
     val held = curveWallet.getWalletData().jettonBalance;
     val state = curve.getCurveData();
     val fees = curve.getLaunchProgress().creatorAccrued;
-    val forwards: array<coins> = [0, 1, ton("0.2") - 1];
+    val forwards: array<coins> = [0, 1, curveWallet.getMinSellNotification() - 1];
     var i = 0;
     repeat (3) {
         var j = 0;
@@ -131,7 +131,7 @@ get fun `test v2: underfunded sell notifications bounce and restore all tokens`(
             expect(curve.getCurveData().feeAccrued).toEqual(state.feeAccrued);
             expect(curve.getCurveData().migrationReserve).toEqual(state.migrationReserve);
             expect(curve.getLaunchProgress().creatorAccrued).toEqual(fees);
-            expect(curveWallet.getMinSellNotification()).toEqual(ton("0.2"));
+            expect(curveWallet.getMinSellNotification()).toEqual(ton("0.05"));
             j += 1;
         }
         i += 1;
@@ -245,14 +245,14 @@ get fun `test v2: protected curve wallet is confirmed before dev tokens are mint
     ).toHaveFailedTx<MintCurveWallet>({ to: minter.address, exitCode: 73 });
     expect(minter.getJettonData().totalSupply).toEqual(0);
     val wallet = JettonWalletV2.fromAddress(minter.getWalletAddress(curve.address));
-    cursor.executeTill<InternalCurveMint>({ to: wallet.address });
-    expect(wallet.getMinSellNotification()).toEqual(ton("0.2"));
+    cursor.executeTill<InternalLaunchMint>({ to: wallet.address });
+    expect(wallet.getMinSellNotification()).toEqual(ton("0.05"));
     expect(curve.getLaunchProgress().curveReceived).toEqual(false);
     expect(minter.getJettonData().totalSupply).toEqual(
         o.supply - curve.getLaunchProgress().devTokens,
     );
     expect(curve.getState()).toEqual(CURVE_STATE_INITIALIZING);
-    cursor.executeTill<TransferNotificationForRecipient>({ to: curve.address });
+    cursor.executeTill<MintDelivered>({ to: curve.address });
     expect(curve.getLaunchProgress().curveReceived).toEqual(true);
     expect(curve.getLaunchProgress().devReceived).toEqual(false);
     expect(minter.getJettonData().totalSupply).toEqual(
@@ -273,18 +273,18 @@ get fun `test v2: protected curve wallet is confirmed before dev tokens are mint
 get fun `test v2: failed dev mint after wallet protection cancels and refunds launch`() {
     val (master, curve, creator, cursor, o) = guardedPendingLaunch();
     val minter = JettonMinterV2.fromAddress(curve.getCurveData().jettonMinter!);
-    cursor.executeTill<TransferNotificationForRecipient>({ to: curve.address });
+    cursor.executeTill<MintDelivered>({ to: curve.address });
     expect(curve.getLaunchProgress().curveReceived).toEqual(true);
     val original = testing.getConfig();
     var expensive = original;
     var prices = expensive.getGasPrices(BASECHAIN);
     var other = prices.other;
-    other.gasPrice *= 1000;
+    other.gasPrice *= 100;
     prices.other = other;
     expensive.setGasPrices(prices, BASECHAIN);
     testing.setConfig(expensive);
-    val failure = cursor.executeTill<MintNewJettons>({ to: minter.address });
-    expect(failure).toHaveFailedTx<MintNewJettons>({ to: minter.address, exitCode: 48 });
+    val failure = cursor.executeTill<MintLaunchTokens>({ to: minter.address });
+    expect(failure).toHaveFailedTx<MintLaunchTokens>({ to: minter.address, exitCode: 48 });
     testing.setConfig(original);
     val recovery = cursor.executeAllRemaining();
     cursor.close();
@@ -302,7 +302,7 @@ get fun `test v2: dev sell before launch confirmation returns tokens`() {
     val (_, curve, creator, cursor, o) = guardedPendingLaunch();
     val minter = JettonMinterV2.fromAddress(curve.getCurveData().jettonMinter!);
     val devWallet = JettonWalletV2.fromAddress(minter.getWalletAddress(creator));
-    cursor.executeTill<InternalTransferStep>({ to: devWallet.address });
+    cursor.executeTill<InternalLaunchMint>({ to: devWallet.address });
     expect(curve.getState()).toEqual(CURVE_STATE_INITIALIZING);
     expect(curve.getLaunchProgress().curveReceived).toEqual(true);
     expect(curve.getLaunchProgress().devReceived).toEqual(false);
