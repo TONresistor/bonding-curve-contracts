@@ -130,6 +130,17 @@ fun v2Payout(trace: SendResultList, sender: address, to: address, amount: coins)
     }
 }
 
+/// A sell payout is the quote plus the unused part of the 0.2 TON notification.
+fun v2SellPayout(trace: SendResultList, curve: address, to: address, quote: coins) {
+    expect(trace).toHaveSuccessfulTx<ReturnExcessesBack>({
+        from: curve,
+        to,
+        value: fun(v: coins) {
+            return v > quote + ton("0.19") && v < quote + ton("0.2");
+        },
+    });
+}
+
 fun v2MigrationScenario(
     supply: coins,
     fee: uint16,
