@@ -215,7 +215,7 @@ test('payload hashes match Tolk serializers for all 135 launch presets and trade
     timeout: 120000,
   });
   const vectors = new Map([...output.matchAll(/([a-zA-Z]+\d*):(\d+)/g)].map((m) => [m[1], m[2]]));
-  assert.equal(vectors.size, 159);
+  assert.equal(vectors.size, 160);
   assert.equal(hash(sdk.buy(curve, sdk.NANO, 123456789n, 42n).body), vectors.get('buy'));
   assert.equal(
     hash(
@@ -243,6 +243,7 @@ test('payload hashes match Tolk serializers for all 135 launch presets and trade
   assert.equal(hash(sdk.flushFees(curve, 42n).body), vectors.get('flushProtocol'));
   assert.equal(hash(sdk.graduate(curve, 42n).body), vectors.get('graduate'));
   assert.equal(hash(sdk.retryCollectedFees(curve, 42n).body), vectors.get('retryCollected'));
+  assert.equal(hash(sdk.claimLockedLpFees(curve, 42n).body), vectors.get('claimLockedLp'));
   assert.equal(hash(sdk.changeMasterAdmin(owner, curve, 42n).body), vectors.get('changeAdmin'));
   assert.equal(hash(sdk.claimMasterAdmin(curve, 42n).body), vectors.get('claimAdmin'));
   assert.equal(hash(sdk.changeTreasury(owner, curve, 42n).body), vectors.get('treasury'));

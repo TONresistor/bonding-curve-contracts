@@ -58,6 +58,7 @@ type AllowedMessageToCurve =
     | ProbeLaunchSettlement
     | LaunchSettlementState
     | LaunchMintResolved
+    | ClaimLockedLpFees
 
 type BounceableOutboundOps =
     | AskToTransfer
@@ -1257,6 +1258,37 @@ fun onInternalMessage(in: InMessage) {
                 return;
             }
             finalizeLaunchSettlement(mutate storage);
+        }
+        ClaimLockedLpFees => {
+            val storage = BondingCurveStorage.load();
+            assert (storage.state == CURVE_STATE_MIGRATED) throw Errors.InvalidOp;
+            assert (in.senderAddress.getWorkchain() == MY_WORKCHAIN) throw Errors.WrongWorkchain;
+            assert (in.valueCoins >= LOCKED_LP_FEE_CLAIM_VALUE) throw Errors.NotEnoughGas;
+            // A zero-liquidity withdraw claims only the position's LP fees; the locked
+            // liquidity stays. The pool pays both assets straight to the FeeCollector, the
+            // pool's leftover gas goes to the caller, and the curve keeps its prior balance.
+            reserveGramsOnBalance(
+                contract.getOriginalBalance() - in.valueCoins,
+                RESERVE_MODE_EXACT_AMOUNT | RESERVE_MODE_BOUNCE_ON_ACTION_FAIL,
+            );
+            val claimMsg = createMessage({
+                bounce: true,
+                dest: migrationPool(storage),
+                value: 0,
+                body: DedustWithdraw {
+                    queryId: msg.queryId,
+                    liquidity: 0,
+                    minimalXOut: 0,
+                    minimalYOut: 0,
+                    autoClaimFees: true,
+                    payoutConfig: buildBasicPayoutConfig(
+                        curveCollector(storage).calculateAddress(),
+                        in.senderAddress,
+                    ),
+                },
+            });
+            // SAFETY: the reserve above keeps the prior balance on the curve.
+            claimMsg.send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
         }
         TopUpTons => {}
 

@@ -48,6 +48,10 @@ Trades never spend the curve's tracked TON. A buy credits its value minus 0.05 T
 
 The protocol share is `floor(gross / 100)`; the creator share is the remainder. `migrationStarted` signals the threshold was reached; wait for `GraduateEvent` to confirm liquidity. A buy log does not confirm token delivery.
 
+## Locked liquidity fees
+
+Migration locks all of the curve's DeDust liquidity in a position owned by the curve, and that position keeps earning the pool's LP fees. Anyone can send `ClaimLockedLpFees` to a migrated curve with at least 0.3 TON (SDK `claimLockedLpFees`); other states reject it. The curve sends the pool a zero-liquidity `Withdraw` with `autoClaimFees`, so DeDust pays only the accrued fees and the locked liquidity stays. Both assets go straight to the launch's FeeCollector: TON as the pool payout it already accepts, tokens to its token wallet. Unused gas returns to the caller and the curve keeps its prior balance. As with the pool's creator fees, `retryCollectedFees` and `sweepCollectedTokens` then credit them to the fee splitter, split between creator and protocol.
+
 ## Buyback
 
 Collect the curve/DeDust fees first, then run:
@@ -86,7 +90,7 @@ Your app supplies the RPC client, connected wallet and parsed addresses. Browser
 | `client.messages.messageName(value, body)` | Every ABI message as a transaction, without sending; explicit gas budget |
 | `contractMessages(ContractClass, address)` | Same builders without an RPC provider |
 | `prepareLaunch`, `createLaunch`, `prepareBuy`, `prepareSell`, `buy`, `sell` | Launch and trading helpers |
-| `flushCreatorFees`, `collectPoolFees`, `sweepCollectedTokens`, `retryCollectedFees`, `claimFees` | Fee collection, recovery and individual claims |
+| `flushCreatorFees`, `collectPoolFees`, `claimLockedLpFees`, `sweepCollectedTokens`, `retryCollectedFees`, `claimFees` | Fee collection, recovery and individual claims |
 | `prepareBuyback`, `claimBuybackFees`, `executeBuyback`, `burnAvailable` | Buyback and burn |
 | `flushFees`, `graduate`, `retryMigration`, `confirmMigration` | Protocol fees and migration |
 | `changeMasterAdmin`, `claimMasterAdmin`, `changeTreasury`, `withdrawProtocolFees`, `reinitializeCurve` | Master administration |

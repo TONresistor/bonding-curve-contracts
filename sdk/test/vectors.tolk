@@ -70,6 +70,7 @@ fun main() {
     println("flushProtocol:{}", FlushFees { queryId: 42 }.toCell().hash());
     println("graduate:{}", Graduate { queryId: 42 }.toCell().hash());
     println("retryCollected:{}", RetryCollectedFees { queryId: 42 }.toCell().hash());
+    println("claimLockedLp:{}", ClaimLockedLpFees { queryId: 42 }.toCell().hash());
     println(
         "changeAdmin:{}",
         ChangeMasterAdmin {
