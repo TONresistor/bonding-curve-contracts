@@ -37,7 +37,7 @@ Buyback uses creator fees to buy and burn tokens after migration. Anyone can tri
 
 ## Tests
 
-We use Acton 1.2.0, Tolk 1.4.2 and real DeDust libraries.
+We use Acton 1.2.1, Tolk 1.5.0 and real DeDust libraries.
 
 - **139 V2 tests** covering launches, trades, refunds, recovery and buyback.
 
@@ -53,7 +53,7 @@ The [V2.1 SDK](sdk/) prepares transactions for TON Connect or a backend sender. 
 
 ## Development
 
-Requires [Acton 1.2.0](https://ton-blockchain.github.io/acton/) and Python 3.9+. The SDK also requires Node.js 22+.
+Requires [Acton 1.2.1](https://ton-blockchain.github.io/acton/) and Python 3.9+. The SDK also requires Node.js 22+.
 
 ```sh
 acton build BondingCurveMasterV2

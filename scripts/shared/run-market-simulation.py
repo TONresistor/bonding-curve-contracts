@@ -49,8 +49,8 @@ def main():
     if args.offline and args.fork_block:
         parser.error("--offline cannot use an RPC fork")
     version = subprocess.check_output(["acton", "--version"], cwd=ROOT, text=True).strip()
-    if not re.match(r"acton 1\.2\.0(?:\s|$)", version):
-        parser.error("This campaign requires Acton 1.2.0")
+    if not re.match(r"acton 1\.2\.1(?:\s|$)", version):
+        parser.error("This campaign requires Acton 1.2.1")
     output = (args.output or ROOT / "build/market-simulation" / f"{args.profile}-{args.seed}").resolve()
     if ROOT not in output.parents:
         parser.error("--output must be inside the repository")

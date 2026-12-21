@@ -13,6 +13,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0/
 - V2.1: trades pay their own gas and fees from the trader's TON, sells return unused notification TON, and sells the curve cannot fund return the tokens.
 - V2.1: anyone can claim the LP fees of the curve's locked DeDust position into the FeeCollector with `ClaimLockedLpFees`; the liquidity stays locked.
 
+- Acton 1.2.1 (Tolk 1.5.0): the V2 contracts compile to different code, so code hashes differ from 1.2.0 builds; raise `LAUNCH_MINTER_MINT_GAS` to 23800, `LAUNCH_WALLET_MINT_GAS` to 10200 and `V2_WALLET_STORAGE_CELLS` to 50 to keep their safety margins.
+
 - SDK 0.1.1: reduce the default sell budget from 0.4 to 0.25 TON.
 
 - V2 TypeScript SDK: all contract methods, transaction builders, admin/jetton helpers and TON Connect.

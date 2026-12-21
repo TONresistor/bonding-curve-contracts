@@ -72,7 +72,7 @@ fun foreignRefundScenario(
             deadline: V2_TIME + 1000,
         }.toCell() as cell
         : buildDepositPayload(jettons ? 1 : m.tonAmount, jettons ? m.jettonAmount : 1) as cell;
-    var trace = BigArray<SendResult>.createEmpty();
+    var trace: SendResultList = BigArray<SendResult>.createEmpty();
     if (jettons) {
         expect(v2Tokens(e.minter, attacker) >= m.jettonAmount).toEqual(true);
         val payload = beginCell()
@@ -419,7 +419,7 @@ fun lateJoinRefundScenario(
             .storeCoins((1 << 120) - 1)
             .endCell(),
     );
-    var rejected = BigArray<SendResult>.createEmpty();
+    var rejected: SendResultList = BigArray<SendResult>.createEmpty();
     var nativeCallback: PoolCallback? = null;
     val joinTrace = cursor!.executeTill<FinalizationJoin>({ to: pool });
     expect(

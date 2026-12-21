@@ -1,6 +1,6 @@
 # Tests
 
-Acton **1.2.0**, Python **3.9+**. Run from the repository root. Local emulation, no real funds.
+Acton **1.2.1**, Python **3.9+**. Run from the repository root. Local emulation, no real funds.
 
 ## V2
 
