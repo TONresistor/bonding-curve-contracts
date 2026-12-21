@@ -94,9 +94,14 @@ get fun `test v2: exact sell payout and both commissions for all fifteen presets
                             .toSlice(),
                     } }),
             );
-            expect(
-                trace,
-            ).toHaveSuccessfulTx<ReturnExcessesBack>({ from: curve.address, to: buyer, value: netOut });
+            // The payout also returns the unused part of the 0.2 TON notification.
+            expect(trace).toHaveSuccessfulTx<ReturnExcessesBack>({
+                from: curve.address,
+                to: buyer,
+                value: fun(v: coins) {
+                    return v > netOut + ton("0.19") && v < netOut + ton("0.2");
+                },
+            });
             val after = curve.getCurveData();
             expect(after.realTonReserve).toEqual(before.realTonReserve - gross);
             expect(after.curveJettonBalance).toEqual(before.curveJettonBalance + amount);

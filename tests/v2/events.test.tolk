@@ -297,9 +297,14 @@ get fun `test v2: buy and sell logs expose gross net fees and reserves for every
         expect(sell.feeTon - sell.tonOutGross / 100).toEqual(
             sell.tonOutGross * rates.get(i) / 10000,
         );
-        expect(
-            sold,
-        ).toHaveSuccessfulTx<ReturnExcessesBack>({ from: curve.address, to: owner, value: sell.tonOutNet });
+        val net = sell.tonOutNet;
+        expect(sold).toHaveSuccessfulTx<ReturnExcessesBack>({
+            from: curve.address,
+            to: owner,
+            value: fun(v: coins) {
+                return v > net + ton("0.19") && v < net + ton("0.2");
+            },
+        });
         i += 1;
     }
 }

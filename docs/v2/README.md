@@ -44,6 +44,8 @@ Decoders are generated in the TypeScript wrappers. Load off-chain metadata separ
 
 Both include post-trade `realTonReserve` and `curveJettonBalance`. Amounts use nano-units; gross = net + `feeTon`. This is the fee for that trade, excluding gas and transfer budgets.
 
+Trades never spend the curve's tracked TON. A buy credits its value minus 0.05 TON; that 0.05 TON pays the buy's gas, log and transfer fees, and the rest returns through the token wallet. A sell pays `tonOutNet` plus the unused part of the notification TON in one message. Refunds of unsellable, under-slippage or unbacked sells return the tokens and the unused notification TON. `flushFees` sweeps only TON the curve does not owe to anyone.
+
 The protocol share is `floor(gross / 100)`; the creator share is the remainder. `migrationStarted` signals the threshold was reached; wait for `GraduateEvent` to confirm liquidity. A buy log does not confirm token delivery.
 
 ## Buyback
