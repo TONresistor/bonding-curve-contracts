@@ -39,7 +39,7 @@ Buyback uses creator fees to buy and burn tokens after migration. Anyone can tri
 
 We use Acton 1.2.1, Tolk 1.5.0 and real DeDust libraries.
 
-- **145 V2 tests** covering launches, trades, refunds, recovery and buyback.
+- **315 V2 tests** covering launches, trades, refunds, recovery and buyback.
 
 - **549 migration scenarios** across supply, fee, dev buy and threshold settings.
 - **3 percentage-limit checks**.
