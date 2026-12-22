@@ -131,7 +131,7 @@ fun main(bundle: string, discover: bool) {
     expect(sold).toHaveSuccessfulTx<AskToTransfer>({ to: minter.getWalletAddress(buyer) });
     expect(v2Tokens(minter, buyer)).toEqual(quoteBuy - tokensToSell);
     expect(curve.getCurveData().realTonReserve < reserveBefore).toEqual(true);
-    v2Payout(sold, curve.address, buyer, quoteSell);
+    v2SellPayout(sold, curve.address, buyer, quoteSell);
     val fees = curve.getLaunchProgress().creatorAccrued;
     expect(fees > 0).toEqual(true);
     sendSdk(messages, 3, buyer, curve.address);

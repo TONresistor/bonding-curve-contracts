@@ -557,6 +557,21 @@ fun BondingCurveV2.sendLaunchMintResolved(
     return net.send(from, genericMsg);
 }
 
+fun BondingCurveV2.sendClaimLockedLpFees(
+    self,
+    from: address,
+    queryId: uint64,
+    config: SendParams = {},
+): SendResultList {
+    val genericMsg = createMessage({
+        bounce: config.bounce,
+        value: config.value,
+        dest: self.address,
+        body: ClaimLockedLpFees { queryId },
+    });
+    return net.send(from, genericMsg);
+}
+
 /// Send message to the contract with a custom body cell
 fun BondingCurveV2.sendAny(
     self,

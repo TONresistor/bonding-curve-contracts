@@ -30,6 +30,9 @@ const DEDUST_CPMM_V2_JETTON_FORWARD_TON: coins = ton("0.2")
 
 const DEDUST_GRADUATE_GAS_BUDGET: coins = ton("0.8")
 
+// Minimum a caller attaches to ClaimLockedLpFees; all of it funds the pool's claim round trip.
+const LOCKED_LP_FEE_CLAIM_VALUE: coins = grams("0.3")
+
 fun buildNativeAsset(): slice {
     return beginCell().storeUint(DEDUST_ASSET_NATIVE, 4).toSlice();
 }
@@ -50,6 +53,17 @@ fun buildEmptyExtendedPayoutConfig(excessesTo: address): cell {
         .storeMaybeRef(null)
         .storeBool(false)
         .storeUint(0, 2)
+        .storeCoins(0)
+        .storeMaybeRef(null)
+        .storeBool(false)
+        .storeAddress(excessesTo)
+        .endCell();
+}
+
+// BasicPayoutConfig: both assets go to destination with no extra gas or payload.
+fun buildBasicPayoutConfig(destination: address, excessesTo: address): cell {
+    return beginCell()
+        .storeAddress(destination)
         .storeCoins(0)
         .storeMaybeRef(null)
         .storeBool(false)

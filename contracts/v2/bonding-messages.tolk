@@ -154,6 +154,17 @@ struct (0xbe3e3179) DedustClaimCreatorFees {
     excessesTo: address
 }
 
+// CPMM v2 Withdraw. With zero liquidity and autoClaimFees it pays only the position's
+// accrued LP fees, to the payout config's destination.
+struct (0x20b5ef89) DedustWithdraw {
+    queryId: uint64
+    liquidity: coins
+    minimalXOut: coins
+    minimalYOut: coins
+    autoClaimFees: bool
+    payoutConfig: cell
+}
+
 const TOPIC_BUY: int = 0xa0a0a011
 const TOPIC_SELL: int = 0xa0a0a020
 const TOPIC_GRADUATE: int = 0xa0a0a012
@@ -251,6 +262,10 @@ struct (0xa0a0b060) RetryMigration {
 }
 
 struct (0xa0a0b061) ConfirmMigration {
+    queryId: uint64
+}
+
+struct (0xa0a0b069) ClaimLockedLpFees {
     queryId: uint64
 }
 

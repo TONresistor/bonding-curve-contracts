@@ -1,6 +1,6 @@
 # Tests
 
-Acton **1.2.0**, Python **3.9+**. Run from the repository root. Local emulation, no real funds.
+Acton **1.2.1**, Python **3.9+**. Run from the repository root. Local emulation, no real funds.
 
 ## V2
 
@@ -11,7 +11,7 @@ acton test tests/v2
 acton run v2-simulation -- --offline
 ```
 
-**67 tests** cover launches, lifecycle events, trades, refunds, fees, buyback & burn and DeDust deposit activation. The local migration runner passed **540 preset scenarios**, **9 custom configurations**, **3 buy-limit migrations** and **2 completion checks** (normal flow and concurrent confirmations: locked LP, migration fee paid once).
+**315 tests** cover launches, lifecycle events, trades, refunds, fees, buyback & burn and DeDust deposit activation. The local migration runner passed **540 preset scenarios**, **9 custom configurations**, **3 buy-limit migrations** and **2 completion checks** (normal flow and concurrent confirmations: locked LP, migration fee paid once).
 
 V2.1 covers custom parameters and liquidity limits. Existing V2 failure/refund flows are preserved; no gas-refund system is added. Migration scenarios run in batches of 90 to bound emulator memory.
 
@@ -29,7 +29,7 @@ Run one case:
 acton test tests/v2/buyback.test.tolk --filter 'slippage'
 ```
 
-[Launch](v2/launch.test.tolk) | [Events](v2/events.test.tolk) | [Regression checks](v2/practices.test.tolk) | [Options](v2/options.test.tolk) | [Fees](v2/fees.test.tolk) | [Buyback](v2/buyback.test.tolk) | [All V2 tests](v2/)
+[Launch](v2/launch.test.tolk) | [Events](v2/events.test.tolk) | [Regression checks](v2/practices.test.tolk) | [Options](v2/options.test.tolk) | [Fees](v2/fees.test.tolk) | [Buyback](v2/buyback.test.tolk) | [Master guards](v2/master-guards.test.tolk) | [Curve guards](v2/curve-guards.test.tolk) | [Curve bounces](v2/curve-bounces.test.tolk) | [Minter guards](v2/minter-guards.test.tolk) | [All V2 tests](v2/)
 
 Reports: `build/market-simulation/`. Check `runs[].passed` in `report.json`; logs contain failure details. Replay with the same source, seed and parameters. Add `--operations 100` for a longer simulation.
 

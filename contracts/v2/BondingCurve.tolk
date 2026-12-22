@@ -1,3 +1,4 @@
+import "@stdlib/gas-payments"
 import "@gen/JettonWalletV2.code"
 import "bonding-dedust"
 import "bonding-math"
@@ -57,6 +58,7 @@ type AllowedMessageToCurve =
     | ProbeLaunchSettlement
     | LaunchSettlementState
     | LaunchMintResolved
+    | ClaimLockedLpFees
 
 type BounceableOutboundOps =
     | AskToTransfer
@@ -218,7 +220,7 @@ fun onInternalMessage(in: InMessage) {
                 storage.state != CURVE_STATE_INITIALIZING && storage.state != CURVE_STATE_CANCELLED
             ) throw Errors.InvalidOp;
             assert (in.valueCoins >= ton("0.05")) throw Errors.NotEnoughGas;
-            flushCreatorFees(mutate storage, msg.queryId);
+            flushCreatorFees(mutate storage, msg.queryId, in.valueCoins);
         }
 
         FlushCreatorFees => {
@@ -227,7 +229,7 @@ fun onInternalMessage(in: InMessage) {
                 storage.state != CURVE_STATE_INITIALIZING && storage.state != CURVE_STATE_CANCELLED
             ) throw Errors.InvalidOp;
             assert (in.valueCoins >= ton("0.05")) throw Errors.NotEnoughGas;
-            flushCreatorFees(mutate storage, msg.queryId);
+            flushCreatorFees(mutate storage, msg.queryId, in.valueCoins);
         }
 
         BuyJettons => {
@@ -307,19 +309,14 @@ fun onInternalMessage(in: InMessage) {
                 forwardPayload: emptyForwardPayload(),
             };
 
-            val outBuyMsg = createMessage({
-                bounce: BounceMode.Only256BitsOfBody,
-                dest: ourWallet,
-                value: CURVE_TRANSFER_VALUE,
-                body: transferBody,
-            });
-            // Reject underfunded delivery; reserve updates roll back on failure.
-            checkWalletTransferBudget(
-                CURVE_TRANSFER_VALUE,
-                CURVE_TRANSFER_NOTIFICATION,
-                outBuyMsg.estimateFeeWithoutSending(SEND_MODE_PAY_FEES_SEPARATELY),
+            // The prior balance plus the credited TON stays on the curve; the buyer's
+            // CURVE_TRANSFER_VALUE pays this transaction and carries the rest to the wallet.
+            // The Graduate kick is drawn from that balance and returns with the message.
+            val kick: coins = crossedThreshold ? DEDUST_GRADUATE_GAS_BUDGET : 0 as coins;
+            reserveGramsOnBalance(
+                contract.getOriginalBalance() - in.valueCoins + tonIn - kick,
+                RESERVE_MODE_EXACT_AMOUNT | RESERVE_MODE_BOUNCE_ON_ACTION_FAIL,
             );
-            outBuyMsg.send(SEND_MODE_PAY_FEES_SEPARATELY | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
 
             val buyEventMsg = createExternalLogMessage({
                 dest: ExtOutLogBucket { topic: TOPIC_BUY },
@@ -335,17 +332,38 @@ fun onInternalMessage(in: InMessage) {
                 },
             });
             buyEventMsg.send(SEND_MODE_REGULAR);
+            var sendFees = buyEventMsg.estimateFeeWithoutSending(SEND_MODE_REGULAR);
 
             if (crossedThreshold) {
                 val autoGraduateBody: Graduate = { queryId: msg.queryId };
                 val autoGraduateMsg = createMessage({
                     bounce: BounceMode.Only256BitsOfBody,
                     dest: contract.getAddress(),
-                    value: DEDUST_GRADUATE_GAS_BUDGET,
+                    value: kick,
                     body: autoGraduateBody,
                 });
                 autoGraduateMsg.send(SEND_MODE_PAY_FEES_SEPARATELY);
+                sendFees += autoGraduateMsg.estimateFeeWithoutSending(
+                    SEND_MODE_PAY_FEES_SEPARATELY,
+                );
             }
+
+            val outBuyMsg = createMessage({
+                bounce: BounceMode.Only256BitsOfBody,
+                dest: ourWallet,
+                value: 0,
+                body: transferBody,
+            });
+            // SAFETY: the reserve above keeps the prior balance and credited TON on the curve.
+            outBuyMsg.send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
+            // Reject underfunded delivery; reserve updates roll back on failure.
+            val transferFee = outBuyMsg.estimateFeeWithoutSending(SEND_MODE_PAY_FEES_SEPARATELY);
+            checkWalletTransferBudget(
+                in.valueCoins - tonIn - sendFees - transferFee -
+                    calculateGasFee(MY_WORKCHAIN, getGasConsumedAtTheMoment()),
+                CURVE_TRANSFER_NOTIFICATION,
+                transferFee,
+            );
         }
 
         TransferNotificationForRecipient => {
@@ -413,33 +431,19 @@ fun onInternalMessage(in: InMessage) {
             }
             if (storage.state != CURVE_STATE_TRADING) {
                 if (initiator != null && msg.jettonAmount > 0) {
-                    val ourWalletFrozen = calcAddressOfJettonWallet(
-                        contract.getAddress(),
-                        storage.jettonMinter!,
-                        jettonWalletV2CompiledCode(),
+                    // The prior balance stays; the seller's notification funds the refund.
+                    reserveGramsOnBalance(
+                        contract.getOriginalBalance() - in.valueCoins,
+                        RESERVE_MODE_EXACT_AMOUNT,
                     );
-                    val refundBody: AskToTransfer = {
-                        queryId: msg.queryId,
-                        jettonAmount: msg.jettonAmount,
-                        transferRecipient: initiator!,
-                        sendExcessesTo: initiator!,
-                        customPayload: null,
-                        forwardTonAmount: CURVE_TRANSFER_NOTIFICATION,
-                        forwardPayload: emptyForwardPayload(),
-                    };
-
-                    val refundValue = minimumWalletTransferValue(
-                        CURVE_TRANSFER_NOTIFICATION,
-                        in.originalForwardFee,
-                    ) +
-                        REFUND_VALUE_EPSILON;
-                    val refundMsg = createMessage({
-                        bounce: BounceMode.Only256BitsOfBody,
-                        dest: ourWalletFrozen,
-                        value: refundValue,
-                        body: refundBody,
-                    });
-                    refundMsg.send(SEND_MODE_PAY_FEES_SEPARATELY);
+                    sendSellRefund(
+                        ourWallet,
+                        initiator!,
+                        msg.queryId,
+                        msg.jettonAmount,
+                        0,
+                        SEND_MODE_CARRY_ALL_BALANCE,
+                    );
                 }
                 return;
             }
@@ -454,7 +458,6 @@ fun onInternalMessage(in: InMessage) {
                 storage.curveJettonBalance,
             );
             val acceptedJettons = msg.jettonAmount <= maxSafe ? msg.jettonAmount : maxSafe;
-            val excessJettons = msg.jettonAmount - acceptedJettons;
 
             var minTonOut: coins = 0;
             var slippageParseFailed: bool = false;
@@ -484,7 +487,55 @@ fun onInternalMessage(in: InMessage) {
                 slippageParseFailed = true;
             }
 
-            if (slippageParseFailed && initiator != null) {
+            val preBalance = contract.getOriginalBalance() - in.valueCoins;
+            var refundJettons = msg.jettonAmount - acceptedJettons;
+            var tonOut: coins = 0;
+            var feeTon: coins = 0;
+            if (acceptedJettons > 0) {
+                (tonOut, feeTon) = computeSellOut(
+                    acceptedJettons,
+                    storage.virtualTonReserve,
+                    storage.realTonReserve,
+                    storage.curveJettonBalance,
+                    config.options.load().creatorFeeBps,
+                );
+                // Pay only when the tracked buckets are backed by the prior balance;
+                // otherwise every token goes back to the seller.
+                val payable = !slippageParseFailed && tonOut >= minTonOut && tonOut > 0 &&
+                    storage.realTonReserve >= tonOut + feeTon &&
+                    preBalance >= curveTrackedTon(storage, preBalance);
+                if (!payable) {
+                    tonOut = 0;
+                    refundJettons = msg.jettonAmount;
+                }
+            }
+
+            if (tonOut > 0) {
+                storage.curveJettonBalance += acceptedJettons;
+                storage.realTonReserve -= (tonOut + feeTon);
+
+                var progress = storage.progress.load();
+                val creatorFee = (tonOut + feeTon) * config.options.load().creatorFeeBps / 10000;
+                val protocolFee = feeTon - creatorFee;
+                progress.creatorAccrued += creatorFee;
+                storage.progress = progress.toCell();
+                val reserveCapSell = MIGRATION_RESERVE_TARGET - storage.migrationReserve;
+                val sellMigrationCut = reserveCapSell > 0
+                    ? min(
+                        protocolFee * MIGRATION_RESERVE_RATIO_BPS / BPS_DENOMINATOR,
+                        reserveCapSell,
+                    )
+                    : 0;
+                storage.migrationReserve += sellMigrationCut;
+                storage.feeAccrued += (protocolFee - sellMigrationCut);
+                storage.save();
+            }
+
+            // Only the payout leaves the prior balance. The seller's notification pays every
+            // fee here, and its unused part rides with the last message back to the seller.
+            reserveGramsOnBalance(preBalance - tonOut, RESERVE_MODE_EXACT_AMOUNT);
+
+            if (slippageParseFailed) {
                 val parseFailEvent = createExternalLogMessage({
                     dest: ExtOutLogBucket { topic: TOPIC_SLIPPAGE_PARSE_FAILED },
                     body: SlippageParseFailedEvent {
@@ -495,108 +546,63 @@ fun onInternalMessage(in: InMessage) {
                 parseFailEvent.send(SEND_MODE_REGULAR);
             }
 
-            if (acceptedJettons > 0) {
-                val (tonOut, feeTon) = computeSellOut(
-                    acceptedJettons,
-                    storage.virtualTonReserve,
-                    storage.realTonReserve,
-                    storage.curveJettonBalance,
-                    config.options.load().creatorFeeBps,
-                );
-
-                if (slippageParseFailed || tonOut < minTonOut) {
-                    val refundBody: AskToTransfer = {
-                        queryId: msg.queryId,
-                        jettonAmount: msg.jettonAmount,
-                        transferRecipient: initiator!,
-                        sendExcessesTo: initiator!,
-                        customPayload: null,
-                        forwardTonAmount: CURVE_TRANSFER_NOTIFICATION,
-                        forwardPayload: emptyForwardPayload(),
-                    };
-                    val refundValue = minimumWalletTransferValue(
-                        CURVE_TRANSFER_NOTIFICATION,
-                        in.originalForwardFee,
-                    ) +
-                        REFUND_VALUE_EPSILON;
-                    val refundMsg = createMessage({
-                        bounce: BounceMode.Only256BitsOfBody,
-                        dest: ourWallet,
-                        value: refundValue,
-                        body: refundBody,
-                    });
-                    refundMsg.send(SEND_MODE_PAY_FEES_SEPARATELY);
-                    return;
-                }
-
-                if (storage.realTonReserve >= tonOut + feeTon && tonOut > 0) {
-                    storage.curveJettonBalance += acceptedJettons;
-                    storage.realTonReserve -= (tonOut + feeTon);
-
-                    var progress = storage.progress.load();
-                    val creatorFee = (tonOut + feeTon) * config.options.load().creatorFeeBps /
-                        10000;
-                    val protocolFee = feeTon - creatorFee;
-                    progress.creatorAccrued += creatorFee;
-                    storage.progress = progress.toCell();
-                    val reserveCapSell = MIGRATION_RESERVE_TARGET - storage.migrationReserve;
-                    val sellMigrationCut = reserveCapSell > 0
-                        ? min(
-                            protocolFee * MIGRATION_RESERVE_RATIO_BPS / BPS_DENOMINATOR,
-                            reserveCapSell,
-                        )
-                        : 0;
-                    storage.migrationReserve += sellMigrationCut;
-                    storage.feeAccrued += (protocolFee - sellMigrationCut);
-                    storage.save();
-
-                    val payoutMsg = createMessage({
-                        bounce: BounceMode.NoBounce,
-                        dest: initiator!,
-                        value: tonOut,
-                        body: ReturnExcessesBack { queryId: msg.queryId },
-                    });
-                    payoutMsg.send(SEND_MODE_PAY_FEES_SEPARATELY);
-
-                    val sellEventMsg = createExternalLogMessage({
-                        dest: ExtOutLogBucket { topic: TOPIC_SELL },
-                        body: SellEvent {
-                            seller: initiator!,
-                            jettonsIn: acceptedJettons,
-                            tonOutNet: tonOut,
-                            feeTon,
-                            realTonReserve: storage.realTonReserve,
-                            curveJettonBalance: storage.curveJettonBalance,
-                            tonOutGross: tonOut + feeTon,
-                        },
-                    });
-                    sellEventMsg.send(SEND_MODE_REGULAR);
-                }
-            }
-
-            if (excessJettons > 0) {
-                val refundBody: AskToTransfer = {
-                    queryId: msg.queryId,
-                    jettonAmount: excessJettons,
-                    transferRecipient: initiator!,
-                    sendExcessesTo: initiator!,
-                    customPayload: null,
-                    forwardTonAmount: CURVE_TRANSFER_NOTIFICATION,
-                    forwardPayload: emptyForwardPayload(),
-                };
-                val refundValue = minimumWalletTransferValue(
-                    CURVE_TRANSFER_NOTIFICATION,
-                    in.originalForwardFee,
-                ) +
-                    REFUND_VALUE_EPSILON;
-                val refundMsg = createMessage({
-                    bounce: BounceMode.Only256BitsOfBody,
-                    dest: ourWallet,
-                    value: refundValue,
-                    body: refundBody,
+            if (tonOut == 0 && refundJettons == 0) {
+                val returnMsg = createMessage({
+                    bounce: BounceMode.NoBounce,
+                    dest: initiator!,
+                    value: 0,
+                    body: ReturnExcessesBack { queryId: msg.queryId },
                 });
-                refundMsg.send(SEND_MODE_PAY_FEES_SEPARATELY);
+                // SAFETY: the reserve above keeps the prior balance on the curve.
+                returnMsg.send(SEND_MODE_CARRY_ALL_BALANCE);
+                return;
             }
+            if (tonOut == 0) {
+                sendSellRefund(
+                    ourWallet,
+                    initiator!,
+                    msg.queryId,
+                    refundJettons,
+                    0,
+                    SEND_MODE_CARRY_ALL_BALANCE,
+                );
+                return;
+            }
+
+            val sellEventMsg = createExternalLogMessage({
+                dest: ExtOutLogBucket { topic: TOPIC_SELL },
+                body: SellEvent {
+                    seller: initiator!,
+                    jettonsIn: acceptedJettons,
+                    tonOutNet: tonOut,
+                    feeTon,
+                    realTonReserve: storage.realTonReserve,
+                    curveJettonBalance: storage.curveJettonBalance,
+                    tonOutGross: tonOut + feeTon,
+                },
+            });
+            sellEventMsg.send(SEND_MODE_REGULAR);
+
+            if (refundJettons > 0) {
+                sendSellRefund(
+                    ourWallet,
+                    initiator!,
+                    msg.queryId,
+                    refundJettons,
+                    minimumWalletTransferValue(CURVE_TRANSFER_NOTIFICATION, in.originalForwardFee) +
+                        REFUND_VALUE_EPSILON,
+                    SEND_MODE_PAY_FEES_SEPARATELY,
+                );
+            }
+
+            val payoutMsg = createMessage({
+                bounce: BounceMode.NoBounce,
+                dest: initiator!,
+                value: 0,
+                body: ReturnExcessesBack { queryId: msg.queryId },
+            });
+            // SAFETY: the reserve above keeps the prior balance minus the payout on the curve.
+            payoutMsg.send(SEND_MODE_CARRY_ALL_BALANCE);
         }
 
         FlushFees => {
@@ -607,20 +613,9 @@ fun onInternalMessage(in: InMessage) {
             assert (
                 storage.state != CURVE_STATE_INITIALIZING && storage.state != CURVE_STATE_CANCELLED
             ) throw Errors.InvalidOp;
-            val pendingPrincipal = storage.migration != null &&
-                storage.migration!.load().pendingNativeRefund
-                ? storage.migration!.load().tonAmount
-                : 0 as coins;
             val ownBalance = contract.getOriginalBalance();
             val preInbound = ownBalance > in.valueCoins ? ownBalance - in.valueCoins : 0 as coins;
-            val tracked = storage.realTonReserve + storage.feeAccrued + storage.migrationReserve +
-                storage.progress.load().creatorAccrued +
-                pendingPrincipal +
-                (storage.settlement != null
-                    ? storage.settlement!.load().preExistingBalance +
-                        launchRetainedBuffer(storage, preInbound)
-                    : 0 as coins);
-            val floor = tracked + CURVE_STORAGE_RESERVE;
+            val floor = curveTrackedTon(storage, preInbound) + CURVE_STORAGE_RESERVE;
             if (preInbound > floor) {
                 storage.feeAccrued += (preInbound - floor);
             }
@@ -628,9 +623,17 @@ fun onInternalMessage(in: InMessage) {
             val hasFeesToFlush = storage.feeAccrued > 0;
             val hasDropPending = storage.dropAdminPending && storage.jettonMinter != null;
             assert (hasFeesToFlush || hasDropPending) throw Errors.BalanceError;
+            assert (!hasDropPending || in.valueCoins >= grams("0.1")) throw Errors.NotEnoughGas;
+
+            // Only the swept fees leave the prior balance; the caller pays every send fee.
+            val amount = storage.feeAccrued;
+            assert (preInbound >= amount) throw Errors.BalanceError;
+            reserveGramsOnBalance(
+                preInbound - amount,
+                RESERVE_MODE_EXACT_AMOUNT | RESERVE_MODE_BOUNCE_ON_ACTION_FAIL,
+            );
 
             if (hasFeesToFlush) {
-                val amount = storage.feeAccrued;
                 storage.feeAccrued = 0;
                 storage.save();
 
@@ -1256,6 +1259,37 @@ fun onInternalMessage(in: InMessage) {
             }
             finalizeLaunchSettlement(mutate storage);
         }
+        ClaimLockedLpFees => {
+            val storage = BondingCurveStorage.load();
+            assert (storage.state == CURVE_STATE_MIGRATED) throw Errors.InvalidOp;
+            assert (in.senderAddress.getWorkchain() == MY_WORKCHAIN) throw Errors.WrongWorkchain;
+            assert (in.valueCoins >= LOCKED_LP_FEE_CLAIM_VALUE) throw Errors.NotEnoughGas;
+            // A zero-liquidity withdraw claims only the position's LP fees; the locked
+            // liquidity stays. The pool pays both assets straight to the FeeCollector, the
+            // pool's leftover gas goes to the caller, and the curve keeps its prior balance.
+            reserveGramsOnBalance(
+                contract.getOriginalBalance() - in.valueCoins,
+                RESERVE_MODE_EXACT_AMOUNT | RESERVE_MODE_BOUNCE_ON_ACTION_FAIL,
+            );
+            val claimMsg = createMessage({
+                bounce: true,
+                dest: migrationPool(storage),
+                value: 0,
+                body: DedustWithdraw {
+                    queryId: msg.queryId,
+                    liquidity: 0,
+                    minimalXOut: 0,
+                    minimalYOut: 0,
+                    autoClaimFees: true,
+                    payoutConfig: buildBasicPayoutConfig(
+                        curveCollector(storage).calculateAddress(),
+                        in.senderAddress,
+                    ),
+                },
+            });
+            // SAFETY: the reserve above keeps the prior balance on the curve.
+            claimMsg.send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
+        }
         TopUpTons => {}
 
         else => throw 0xFFFF,
@@ -1304,7 +1338,8 @@ fun onBouncedMessage(in: InMessageBounced) {
             }
         }
         DepositProtocolFees => {
-            storage.feeAccrued += parsed.amount;
+            // Credit only what came back; the failed delivery's fees are not owed.
+            storage.feeAccrued += min(parsed.amount, in.valueCoins);
             storage.save();
         }
         CreditCurveFees => {
@@ -2064,12 +2099,60 @@ fun curveFeeManager(storage: BondingCurveStorage): AutoDeployAddress {
     );
 }
 
-fun flushCreatorFees(mutate storage: BondingCurveStorage, id: uint64) {
+/// TON the curve owes to its buckets and launch settlement, excluding CURVE_STORAGE_RESERVE.
+fun curveTrackedTon(storage: BondingCurveStorage, balance: coins): coins {
+    val pendingPrincipal = storage.migration != null &&
+        storage.migration!.load().pendingNativeRefund
+        ? storage.migration!.load().tonAmount
+        : 0 as coins;
+    return storage.realTonReserve + storage.feeAccrued + storage.migrationReserve +
+        storage.progress.load().creatorAccrued +
+        pendingPrincipal +
+        (storage.settlement != null
+            ? storage.settlement!.load().preExistingBalance + launchRetainedBuffer(storage, balance)
+            : 0 as coins);
+}
+
+fun sendSellRefund(
+    wallet: address,
+    seller: address,
+    queryId: uint64,
+    amount: coins,
+    value: coins,
+    mode: int,
+) {
+    val refundMsg = createMessage({
+        bounce: BounceMode.Only256BitsOfBody,
+        dest: wallet,
+        value,
+        body: AskToTransfer {
+            queryId,
+            jettonAmount: amount,
+            transferRecipient: seller,
+            sendExcessesTo: seller,
+            customPayload: null,
+            forwardTonAmount: CURVE_TRANSFER_NOTIFICATION,
+            forwardPayload: emptyForwardPayload(),
+        },
+    });
+    // SAFETY: callers reserve the curve's prior balance before a carry-all refund.
+    refundMsg.send(mode);
+}
+
+fun flushCreatorFees(mutate storage: BondingCurveStorage, id: uint64, inbound: coins) {
     var progress = storage.progress.load();
     val amount = progress.creatorAccrued;
     if (amount == 0) {
         return;
     }
+    // Only the creator fees leave the prior balance; the caller pays the send fee and budget.
+    val ownBalance = contract.getOriginalBalance();
+    val preInbound = ownBalance > inbound ? ownBalance - inbound : 0 as coins;
+    assert (preInbound >= amount) throw Errors.BalanceError;
+    reserveGramsOnBalance(
+        preInbound - amount,
+        RESERVE_MODE_EXACT_AMOUNT | RESERVE_MODE_BOUNCE_ON_ACTION_FAIL,
+    );
     progress.creatorAccrued = 0;
     storage.progress = progress.toCell();
     storage.save();

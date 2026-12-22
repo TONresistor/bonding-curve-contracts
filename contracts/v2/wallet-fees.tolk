@@ -6,7 +6,7 @@ import "../v1/sharding"
 // Bounds include the V2 bytecode, maximum wallet data and account overhead.
 // Tests check them against the compiled code and deployed wallet storage.
 const V2_WALLET_STORAGE_BITS = 27648
-const V2_WALLET_STORAGE_CELLS = 49
+const V2_WALLET_STORAGE_CELLS = 50
 const V2_TRANSFER_GAS = 9000
 const V2_RECEIVE_GAS = 20800
 const V2_BURN_GAS = 6000

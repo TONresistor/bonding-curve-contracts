@@ -7,6 +7,7 @@ import { query, queryOperation, transaction } from '../transport.js';
 
 export const flushCreatorFees = queryOperation(50_000_000n, Curve.createCellOfFlushCreatorFees);
 export const collectPoolFees = queryOperation(400_000_000n, Collector.createCellOfCollectPoolFees);
+export const claimLockedLpFees = queryOperation(300_000_000n, Curve.createCellOfClaimLockedLpFees);
 export const retryCollectedFees = queryOperation(
   50_000_000n,
   Collector.createCellOfRetryCollectedFees,

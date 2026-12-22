@@ -171,9 +171,13 @@ get fun `test v2: valid inline referenced and wrapped sell payloads preserve min
                     forwardPayload: payload,
                 } }),
         );
-        expect(
-            trace,
-        ).toHaveSuccessfulTx<ReturnExcessesBack>({ from: curve.address, to: buyer, value: quote });
+        expect(trace).toHaveSuccessfulTx<ReturnExcessesBack>({
+            from: curve.address,
+            to: buyer,
+            value: fun(v: coins) {
+                return v > quote + ton("0.19") && v < quote + ton("0.2");
+            },
+        });
         expect(wallet.getWalletData().jettonBalance).toEqual(before - amount);
         val remaining = wallet.getWalletData().jettonBalance;
         slippageSell(
